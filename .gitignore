@@ -1,0 +1,13 @@
+.cloudflare/
+.dev.vars*
+.DS_Store
+.env*
+.worktrees/
+.wrangler/
+dist/
+node_modules/
+web/dist/
+
+__pycache__/
+*.pyc
+*.log

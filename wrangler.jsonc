@@ -1,0 +1,22 @@
+{
+  "name": "artifact-board",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-22",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./web/dist",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "artifact-board-db",
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ]
+  // Optional: enable R2 in Cloudflare Dashboard, create bucket `artifact-board-files`,
+  // and uncomment below to raise attachment size limit from 750 KiB (D1 fallback) to 10 MiB:
+  // ,"r2_buckets": [{ "binding": "FILES", "bucket_name": "artifact-board-files" }]
+}

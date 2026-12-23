@@ -1,0 +1,59 @@
+{
+  "title": "核心平台 Q2 交付",
+  "summary": "统一接入、迁移与上线验收",
+  "project": "platform",
+  "owner": "技术负责人",
+  "dueDate": "06/26",
+  "cards": [
+    {
+      "id": "schedule",
+      "type": "action",
+      "title": "阶段排期与行动项",
+      "subtitle": "W1–W8",
+      "span": "full",
+      "defaultView": "gantt",
+      "timeScale": ["W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8"],
+      "todayMarker": "W4",
+      "items": [
+        { "id": "act_design", "title": "架构评审", "owner": "技术负责人", "period": "W1–W2", "start": 1, "end": 2, "dueDate": "05/15", "dependsOn": [], "agreementRef": "cl_scope", "defaultStatus": "done" },
+        { "id": "act_migrate", "title": "试点迁移", "owner": "运维负责人", "period": "W3–W5", "start": 3, "end": 5, "dueDate": "06/05", "dependsOn": ["act_design"], "defaultStatus": "in_progress" },
+        { "id": "act_test", "title": "回归测试", "owner": "测试负责人", "period": "W5–W6", "start": 5, "end": 6, "dueDate": "06/12", "dependsOn": ["act_migrate"], "defaultStatus": "todo" },
+        { "id": "act_release", "title": "生产发布", "owner": "技术负责人", "period": "W7–W8", "start": 7, "end": 8, "dueDate": "06/26", "dependsOn": ["act_test"], "defaultStatus": "todo" }
+      ]
+    },
+    {
+      "id": "terms",
+      "type": "agreement",
+      "title": "验收约定",
+      "subtitle": "现行范围",
+      "markdown": "试点业务先行迁移，生产切换需完成回归和回滚演练。",
+      "clauses": [
+        { "id": "cl_scope", "title": "迁移边界", "condition": "试点业务全部通过接入测试", "requiredEvidence": "试点清单", "proposed": null, "requiredApprovers": ["Workspace"] },
+        { "id": "cl_recovery", "title": "恢复能力", "condition": "回滚耗时不超过 15 分钟", "requiredEvidence": "演练日志", "proposed": "回滚耗时不超过 10 分钟", "requiredApprovers": [] }
+      ]
+    },
+    {
+      "id": "delivery",
+      "type": "deliverable",
+      "title": "发布包",
+      "subtitle": "候选版本",
+      "versionLabel": "v2.1-rc1",
+      "diffSummary": "补充接入清单与回滚指引",
+      "markdown": "### 交付内容\n- 接入指南\n- 配置模板\n\n### 发布流程\n\n```mermaid\nflowchart LR\n  Build[候选版本打包] --> Staging[部署 staging]\n  Staging --> Test{回归及恢复演练通过?}\n  Test -->|通过| Release[生产切换]\n  Test -->|未通过| Fix[修复并重新打包]\n  Fix --> Build\n  Release --> Verify{生产核验通过?}\n  Verify -->|通过| Accept[交付签收]\n  Verify -->|未通过| Rollback[回滚至上一版本]\n```\n\n| 环境 | 状态 |\n| --- | --- |\n| staging | 已部署 |\n| prod | 待切换 |",
+      "artifacts": [{ "id": "pkg_release", "name": "platform-rc1.zip", "kind": "archive", "digest": "sha256:9f86d081", "description": "示例发布包" }],
+      "coversAgreements": ["cl_scope", "cl_recovery"]
+    },
+    {
+      "id": "checks",
+      "type": "verification",
+      "title": "上线核验",
+      "environment": "staging",
+      "targetVersion": "v2.1-rc1",
+      "method": "自动化回归与恢复演练",
+      "entries": [
+        { "id": "ver_access", "subject": "接入用例", "agreementRef": "cl_scope", "deliverableRef": "delivery", "expected": "24/24 通过", "observed": "", "status": "untested", "evidenceRef": "" },
+        { "id": "ver_recovery", "subject": "回滚耗时", "agreementRef": "cl_recovery", "deliverableRef": "delivery", "expected": "≤15 分钟", "observed": "", "status": "untested", "evidenceRef": "" }
+      ]
+    }
+  ]
+}
