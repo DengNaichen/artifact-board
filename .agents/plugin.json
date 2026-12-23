@@ -1,0 +1,18 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "artifact-board",
+  "version": "0.1.0",
+  "description": "Prepare, review and publish a versioned Artifact Board for a specific audience.",
+  "license": "LicenseRef-MITNC-1.0",
+  "repository": "https://github.com/DengNaichen/artifact-board",
+  "extensions": {
+    "com.openai": {
+      "onboardingSkill": "./skills/artifact-board-init/SKILL.md",
+      "interface": {
+        "displayName": "Artifact Board",
+        "shortDescription": "Prepare handoffs and verify project deliverables",
+        "category": "Productivity"
+      }
+    }
+  }
+}

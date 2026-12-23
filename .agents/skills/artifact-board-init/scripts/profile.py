@@ -1,9 +1,11 @@
 """Read one local profile or merge an explicitly requested JSON patch from stdin."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 
@@ -50,14 +52,26 @@ def profile(root, key, patch=None):
             "missing": [f for f in visible if f != "ignore" and not current.get(f, "").strip()]}
 
 
+def project_dir():
+    repo = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).rstrip("\n")
+    key = hashlib.sha256(os.fsencode(Path(repo).resolve())).hexdigest()[:24]
+    return Path.home() / ".config" / "artifact-board" / "projects" / key
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["read", "merge"])
-    parser.add_argument("key")
+    parser.add_argument("action", choices=["read", "merge", "directory"])
+    parser.add_argument("key", nargs="?")
     args = parser.parse_args()
     try:
-        result = profile(Path.home() / ".config" / "artifact-board", args.key,
+        root = project_dir()
+        if args.action == "directory":
+            print(root)
+            sys.exit(0)
+        if not args.key:
+            parser.error("Specify me or people/<stable-id>")
+        result = profile(root, args.key,
                          json.load(sys.stdin) if args.action == "merge" else None)
-    except (ValueError, OSError, yaml.YAMLError) as exc:
+    except (ValueError, OSError, subprocess.CalledProcessError, yaml.YAMLError) as exc:
         sys.exit(f"Profile error ({type(exc).__name__}). Check ID, fields, YAML and permissions.")
     print(json.dumps(result, ensure_ascii=False))

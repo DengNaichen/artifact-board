@@ -1,4 +1,4 @@
-# 复制到 ~/.config/artifact-board/people/<id>.yaml，id 使用稳定的简短标识
+# 复制到 当前项目的本地档案目录下的 people/<id>.yaml，id 使用稳定的简短标识
 name: ""
 role: ""
 relationship: ""

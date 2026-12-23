@@ -13,6 +13,16 @@ Artifact Board 让人和 Agent 围绕同一份交付物协作。每个看板对�
 | Deliverable · 交付 | 提交了哪些材料，这一版改了什么？ |
 | Verification · 核验 | 实际结果与预期相符吗，证据在哪里？ |
 
+## 安装到业务仓库
+
+[下载仓库插件](https://github.com/DengNaichen/artifact-board/releases/download/plugin-v0.1.0/artifact-board-plugin-0.1.0.zip) · [安装说明与客户端覆盖范围](docs/plugin.md)
+
+使用 Python 3.11+ 在目标 Git 仓库根目录执行安装包。默认生成 Codex 仓库插件、Gemini CLI 和 Kiro 工作区配置。多人使用时将示例地址替换为团队服务地址，每位成员在本机提供自己的 `ARTIFACT_BOARD_TOKEN`。
+
+```sh
+python3 ~/Downloads/artifact-board-plugin-0.1.0.zip --url https://board.example.org/mcp
+```
+
 ## 先体验界面
 
 使用 Node.js 22+ 和 npm。在项目根目录运行以下命令。
@@ -48,7 +58,7 @@ npm run dev -- --port 19486 --ip 127.0.0.1
 
 仓库附带两个可配合使用的 Skills。
 
-- [artifact-board-init](.agents/skills/artifact-board-init/SKILL.md) 引导填写默认署名和沟通偏好，支持跳过与后续更新。资料保存在本机的 `~/.config/artifact-board/`。脚本使用 Python 和 PyYAML，也可以直接编辑 YAML。
+- [artifact-board-init](.agents/skills/artifact-board-init/SKILL.md) 引导填写默认署名和沟通偏好，支持跳过与后续更新。资料保存在本机的 `~/.config/artifact-board/projects/<路径摘要>/`。脚本使用 Python 和 PyYAML，也可以直接编辑 YAML。
 - [artifact-board](.agents/skills/artifact-board/SKILL.md) 对齐读者、内容与预期行动，按授权创建草稿或发布。V2 将沟通方向写在摘要中，实际访问权限由服务端独立控制。
 
 示例请求如下。
