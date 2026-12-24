@@ -89,6 +89,18 @@ const targetId = z.union([identifier, z.literal('_board')]);
 export const attachmentTargetSchema = targetId.default('_board');
 export const attachmentListSchema = z.strictObject({ boardId, targetId: targetId.optional() });
 export const attachmentDownloadSchema = z.strictObject({ boardId, attachmentId: z.string().uuid() });
+export const contextKey = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/).refine(key => !reserved.has(key), 'Reserved key');
+const contextBody = z.string().min(1).refine(
+  value => new TextEncoder().encode(value).byteLength <= 64 * 1024,
+  'Agent context body exceeds 64 KiB'
+);
+export const agentContextListSchema = z.strictObject({ boardId, targetId: targetId.optional(), key: contextKey.optional() });
+export const agentContextSaveSchema = z.strictObject({
+  boardId, targetId: targetId.default('_board'), key: contextKey,
+  summary: z.string().max(500).default(''), body: contextBody,
+  revision: z.number().int().nonnegative().optional()
+});
+export const agentContextDeleteSchema = z.strictObject({ boardId, targetId: targetId.default('_board'), key: contextKey });
 export const understandingSchema = z.strictObject({
   boardId, cardId: identifier, key: z.string().regex(/^[a-f0-9]{64}$/), understood: z.boolean(),
   revision: z.number().int().nonnegative(), draftVersion: draftVersion.optional()

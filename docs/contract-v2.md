@@ -156,6 +156,7 @@ Use a Google session cookie or `Authorization: Bearer <personal-token>`. Loopbac
     "receipts": { "cl_schema": [{ "id": "...", "actorId": "...", "actorLabel": "甲方评审", "action": "approved", "note": "...", "revision": 2, "stale": false, "createdAt": "..." }] },
     "comments": [{ "id": "...", "boardId": "...", "targetId": "schedule", "parentId": null, "revision": 2, "body": "...", "attachmentIds": [], "actorId": "...", "actorLabel": "甲方评审", "status": "open", "resolvedBy": null, "resolvedAt": null, "createdAt": "..." }],
     "attachments": [],
+    "agentContext": [{ "targetId": "_board", "key": "handoff", "summary": "分支锚点与核验命令", "revision": 2, "sizeBytes": 512, "actorId": "google:123", "actorLabel": "Sam", "createdAt": "...", "updatedAt": "..." }],
     "commentCounts": { "schedule": 2 },
     "revisions": [{ "revision": 2, "revisionId": "...", "changelog": "...", "actorLabel": "...", "createdAt": "..." }],
     "history": [],
@@ -174,15 +175,18 @@ Use a Google session cookie or `Authorization: Bearer <personal-token>`. Loopbac
 - `POST /api/boards/:id/verifications` -> `{ revision, entryId, status: 'untested'|'blocked'|'passed'|'failed', observed?, evidenceRef? }` -> `BoardDetail`
 - `POST /api/boards/:id/comments` -> `{ revision, targetId, parentId?, body, attachmentIds? }` -> `Comment`
 - `POST /api/boards/:id/comments/resolve` -> `{ commentId, status: 'resolved'|'open' }` -> `Comment`
+- `GET /api/boards/:id/agent-context?targetId=...&key=...` -> `AgentContextEntry[]` (includes `body`)
+- `POST|PUT /api/boards/:id/agent-context` -> `{ targetId?, key, summary?, body, revision? }` -> `AgentContextEntry`
+- `DELETE /api/boards/:id/agent-context?targetId=...&key=...` (or JSON body `{ targetId?, key }`) -> `{ deleted: true, boardId, targetId, key }`
 
 ## 5. MCP Server (`/mcp`, Streamable HTTP)
 
 ### Resource
 - `artifact://catalog` (read-only JSON): returns full A2UI v1.0 Custom Catalog & Board Document Schema.
 
-### 8 Core Tools
+### 11 Core Tools
 1. `list_boards`: `{ project? }` -> `BoardSummary[]`
-2. `get_board`: `{ boardId, ref?: 'published'|'draft'|number, includeHistory?: boolean }` -> `BoardDetail`
+2. `get_board`: `{ boardId, ref?: 'published'|'draft'|number, includeHistory?: boolean }` -> `BoardDetail` (includes lightweight `agentContext` index without `body`)
 3. `save_draft`:
    - Create mode (omit `boardId`): `{ document }` (always creates a draft; publishing happens in the web UI or HTTP API)
    - Update mode (`boardId` + `expectedDraftVersion`): `{ boardId, expectedDraftVersion, mode: 'replace'|'patch', document?, operations? }`
@@ -193,6 +197,9 @@ Use a Google session cookie or `Authorization: Bearer <personal-token>`. Loopbac
    - `op: 'resolve' | 'reopen'` -> `{ boardId, commentId }`
 7. `whoami` returns the current member.
 8. `list_members` returns the workspace directory.
+9. `get_agent_context`: `{ boardId, targetId?, key? }` -> `AgentContextEntry[]` (returns full entries with `body`)
+10. `save_agent_context`: `{ boardId, targetId?, key, summary?, body, revision? }` -> `AgentContextEntry`
+11. `delete_agent_context`: `{ boardId, targetId?, key }` -> `{ deleted: true, boardId, targetId, key }`
 
 ## 6. Attachments & Screenshots Extension (v2.1)
 
@@ -241,3 +248,13 @@ Use a Google session cookie or `Authorization: Bearer <personal-token>`. Loopbac
 
 ### Mermaid Rendering (Frontend)
 - Any fenced ` ```mermaid ` code block inside `deliverable.markdown` or `agreement.markdown` renders client-side via local bundled `mermaid` into a dark R3-B themed SVG (transparent/dark surface `#0E1012`, node fill `#161920`, hairline border `rgba(255,255,255,0.12)`, text `#E8EAEE`, edge `#525866`, accent `#5E6AD2`), with a quiet toggle between rendered diagram and source code, click-to-zoom lightbox, and graceful fallback to code block on syntax error.
+
+## 7. Agent Context Channel (`migrations/0007_agent_context.sql`)
+
+- Table `ap_agent_context` keyed by `(board_id, target_id, context_key)`.
+- Stores execution-level context for agents outside the human-facing board summary (e.g., repo/branch/commit anchors, technical constraints, eliminated paths, reproduction commands, handoff notes).
+- Anchored to `_board`, any card ID, or any sub-item ID present in either the board's current draft or published document.
+- Writable from draft stage onward without mutating `draftVersion`, `hasUnpublishedChanges`, `pulse`, `receipts`, or card understanding fingerprints.
+- Key pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` (excluding JS prototype keys). Max `summary`: 500 chars. Max `body`: 64 KiB UTF-8. Max 50 entries per board.
+- `BoardDetail.agentContext` exposes lightweight metadata summaries (excluding `body`). Full entries are read via `GET /api/boards/:id/agent-context` or MCP `get_agent_context`.
+- Mutations append `agent_context_saved` and `agent_context_deleted` events to `ap_events` and update `ap_boards.updated_at`.

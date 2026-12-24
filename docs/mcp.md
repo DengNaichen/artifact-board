@@ -27,8 +27,8 @@ console.log(JSON.parse(catalog.contents[0].text), boards.structuredContent.resul
 await client.close();
 ```
 
-所有成员可用 `whoami`、`list_members`、`list_boards`、`get_board`、`save_draft`、`record_receipt`、`record_verification` 和 `comment`。发布和回滚由成员在网页端或 HTTP API 操作，MCP 仅负责草稿写入。
+所有成员可用 `whoami`、`list_members`、`list_boards`、`get_board`、`save_draft`、`record_receipt`、`record_verification`、`comment`、`get_agent_context`、`save_agent_context` 和 `delete_agent_context`。发布和回滚由成员在网页端或 HTTP API 操作，MCP 仅负责草稿写入。
 
 先查 `whoami` 获取当前成员。用 `list_members` 查找看板的预期读者 `recipientIds`、看板和行动项的 `ownerId`、条款的 `requiredApproverIds`。服务端自动记录本人身份。所有成员均可读取 `artifact://catalog`。成功返回 `structuredContent.result` 和等价 JSON 文本，业务失败返回 `isError: true` 及 `{error,status,details?}`，无效凭证返回 HTTP 401。
 
-使用 `get_board(includeHistory=true)` 读取审计历史，BoardDetail 中的 comments 提供跨版本批注。
+使用 `get_board(includeHistory=true)` 读取审计历史，BoardDetail 中的 comments 提供跨版本批注，agentContext 提供面向 Agent 的上下文索引，正文通过 `get_agent_context` 按需读取，通过 `save_agent_context` / `delete_agent_context` 维护。

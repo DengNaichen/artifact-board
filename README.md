@@ -59,7 +59,7 @@ npm run dev -- --port 19486 --ip 127.0.0.1
 
 ## 让 Agent 准备交付
 
-将支持 Streamable HTTP 的 MCP 客户端连接至 `http://127.0.0.1:19486/mcp`。本地演示可使用 `Authorization: Bearer local-demo-token`。先读取 `artifact://catalog` 获取文档结构，再通过 `save_draft` 保存草稿、`get_board` 回读，正式版本由成员在网页端确认发布。[MCP 工具与权限](docs/mcp.md) 列出全部 8 个工具。
+将支持 Streamable HTTP 的 MCP 客户端连接至 `http://127.0.0.1:19486/mcp`。本地演示可使用 `Authorization: Bearer local-demo-token`。先读取 `artifact://catalog` 获取文档结构，再通过 `save_draft` 保存草稿、`get_board` 回读，面向接手 Agent 的执行细节可通过 `save_agent_context` 与 `get_agent_context` 读写，正式版本由成员在网页端确认发布。[MCP 工具与权限](docs/mcp.md) 列出全部 11 个工具。
 
 仓库附带两个可配合使用的 Skills。
 

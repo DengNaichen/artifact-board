@@ -123,6 +123,16 @@ function attachmentView(row) {
     sizeBytes: row.size_bytes, sha256: row.sha256, actorId: row.actor_id, actorLabel: row.actor_label, createdAt: row.created_at,
     url: `/api/boards/${row.board_id}/attachments/${row.id}` };
 }
+function agentContextSummaryView(row) {
+  return {
+    targetId: row.target_id, key: row.context_key, summary: row.summary, revision: row.revision,
+    sizeBytes: row.size_bytes, actorId: row.actor_id, actorLabel: row.actor_label,
+    createdAt: row.created_at, updatedAt: row.updated_at
+  };
+}
+function agentContextView(row) {
+  return { boardId: row.board_id, ...agentContextSummaryView(row), body: row.body };
+}
 const allowedAttachmentTypes = new Set([
   'image/png', 'image/jpeg', 'image/webp', 'image/gif', 'application/pdf', 'text/csv',
   'text/plain', 'text/markdown', 'application/json', 'application/zip'
@@ -370,10 +380,11 @@ export class BoardService {
         FROM ap_events e LEFT JOIN ap_members m ON m.id=e.actor_id
         WHERE e.board_id=? AND e.type IN ('card_understood','card_understanding_removed') ORDER BY e.id`).bind(id),
       db.prepare("SELECT actor_id AS id,actor_label AS label FROM ap_events WHERE board_id=? AND type='draft_created' ORDER BY id LIMIT 1").bind(id),
-      db.prepare('SELECT revision,revision_id AS revisionId,changelog,actor_id AS actorId,actor_label AS actorLabel,created_at AS createdAt FROM ap_revisions WHERE board_id=? ORDER BY revision DESC').bind(id)
+      db.prepare('SELECT revision,revision_id AS revisionId,changelog,actor_id AS actorId,actor_label AS actorLabel,created_at AS createdAt FROM ap_revisions WHERE board_id=? ORDER BY revision DESC').bind(id),
+      db.prepare('SELECT target_id,context_key,summary,revision,size_bytes,actor_id,actor_label,created_at,updated_at FROM ap_agent_context WHERE board_id=? ORDER BY updated_at DESC,target_id,context_key').bind(id)
     ];
     if (includeHistory) queries.push(db.prepare(`SELECT * FROM ap_events WHERE board_id=? ORDER BY id DESC`).bind(id));
-    const [record, release, states, observations, attestations, comments, attachments, understandings, creation, revisions, history] = await db.batch(queries);
+    const [record, release, states, observations, attestations, comments, attachments, understandings, creation, revisions, agentContext, history] = await db.batch(queries);
     const row = this.requireRecord(record.results[0]);
     const version = isDraft ? row.base_revision : ref === 'published' ? row.current_revision : ref;
     if (!isDraft && !version) throw new AppError('No published revision.', 404);
@@ -394,7 +405,8 @@ export class BoardService {
       id, project: projectOf(document), ref: isDraft ? 'draft' : 'published', revision: version, currentRevision: row.current_revision,
       revisionId: isDraft ? null : releaseRow.revision_id, document,
       ...projectCollaboration(document, version, states.results, observations.results, attestations.results, comments.results),
-      comments: comments.results.map(commentView), attachments: attachments.results.map(attachmentView), revisions: revisions.results,
+      comments: comments.results.map(commentView), attachments: attachments.results.map(attachmentView),
+      agentContext: agentContext.results.map(agentContextSummaryView), revisions: revisions.results,
       history: history ? history.results.map(event => ({ ...event, detail: decode(event.detail) })) : [],
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -584,6 +596,65 @@ export class BoardService {
     ]);
     checkChanged(results);
     return commentView(await db.prepare('SELECT * FROM ap_comments WHERE id=?').bind(commentId).first());
+  }
+
+  async getAgentContext({ boardId: id, targetId, key }) {
+    await this.record(id);
+    const conditions = ['board_id=?'], args = [id];
+    if (targetId !== undefined) { conditions.push('target_id=?'); args.push(targetId); }
+    if (key !== undefined) { conditions.push('context_key=?'); args.push(key); }
+    const { results } = await this.db.prepare(
+      `SELECT * FROM ap_agent_context WHERE ${conditions.join(' AND ')} ORDER BY updated_at DESC,target_id,context_key`
+    ).bind(...args).all();
+    return results.map(agentContextView);
+  }
+
+  async saveAgentContext({ boardId: id, targetId, key, summary, body, revision }) {
+    const row = await this.record(id);
+    const validTargets = new Set([
+      ...targetsOf(decode(row.draft_document)),
+      ...(row.published_document ? targetsOf(decode(row.published_document)) : [])
+    ]);
+    if (!validTargets.has(targetId)) throw new AppError('Agent context target not found.', 404);
+    const refRevision = revision ?? row.current_revision;
+    if (refRevision > row.current_revision) throw new AppError('Revision exceeds current board revision.');
+    const { db, actor } = this, date = now();
+    const existing = await db.prepare('SELECT 1 FROM ap_agent_context WHERE board_id=? AND target_id=? AND context_key=?')
+      .bind(id, targetId, key).first();
+    if (!existing) {
+      const { count } = await db.prepare('SELECT COUNT(*) AS count FROM ap_agent_context WHERE board_id=?').bind(id).first();
+      if (count >= 50) throw new AppError('Board reached the 50 agent context entry limit.');
+    }
+    const sizeBytes = new TextEncoder().encode(body).byteLength;
+    await db.batch([
+      db.prepare(`INSERT INTO ap_agent_context(board_id,target_id,context_key,summary,body,revision,size_bytes,actor_id,actor_label,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(board_id,target_id,context_key) DO UPDATE SET
+          summary=excluded.summary,body=excluded.body,revision=excluded.revision,size_bytes=excluded.size_bytes,
+          actor_id=excluded.actor_id,actor_label=excluded.actor_label,updated_at=excluded.updated_at`)
+        .bind(id, targetId, key, summary, body, refRevision, sizeBytes, actor.id, actor.label, date, date),
+      event(db, actor, id, row.current_revision, 'agent_context_saved', date, {
+        targetId, detail: { key, summary, sizeBytes, revision: refRevision, updated: Boolean(existing) }, guard: 'changes()=1'
+      }),
+      touch(db, id, date)
+    ]);
+    const saved = await db.prepare('SELECT * FROM ap_agent_context WHERE board_id=? AND target_id=? AND context_key=?')
+      .bind(id, targetId, key).first();
+    return agentContextView(saved);
+  }
+
+  async deleteAgentContext({ boardId: id, targetId, key }) {
+    const row = await this.record(id);
+    const { db, actor } = this, date = now();
+    const results = await db.batch([
+      db.prepare('DELETE FROM ap_agent_context WHERE board_id=? AND target_id=? AND context_key=?').bind(id, targetId, key),
+      event(db, actor, id, row.current_revision, 'agent_context_deleted', date, {
+        targetId, detail: { key }, guard: 'changes()=1'
+      }),
+      touch(db, id, date)
+    ]);
+    if (!results[0].meta.changes) throw new AppError('Agent context entry not found.', 404);
+    return { deleted: true, boardId: id, targetId, key };
   }
 
   async ping({ boardId: id }) {

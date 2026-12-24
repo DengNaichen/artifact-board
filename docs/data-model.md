@@ -11,6 +11,7 @@
 | `ap_verifications` | 每版核验实测及记录者 |
 | `ap_receipts` | 版本锚定的不可变具名回执 |
 | `ap_comments` | 跨版本批注线程与解决状态 |
+| `ap_agent_context` | 面向 Agent 的高带宽执行上下文记录，按 `(board_id, target_id, context_key)` 索引 |
 | `ap_agent_connections` | OAuth 应用连接、成员、授权标识、到期和撤销时间。授权码和令牌由 Cloudflare OAuth Provider 在 OAUTH_KV 管理 |
 | `ap_members` | Google 成员 ID、姓名、唯一工作别名、邮箱、头像和个人凭证哈希 |
 | `ap_events` | 追加式审计事件 |
@@ -35,7 +36,13 @@
 
 非空卡片可由本人在网页草稿或当前发布版上标记理解。每次标记或撤回都追加到 ap_events。按看板、卡片 ID、内容指纹和成员 ID 合并，同一个成员只显示一个头像。历史版本只读。标记与回执独立，不参与签收或进度计算。
 
-内容指纹包含卡片字段、交付附件的文件名和摘要、核验实测值及依据。布局宽度、对象字段顺序、行动进度、回执和批注本身不影响指纹。相同内容跨版本复用标记，恢复到相同内容也会显示该内容已有的标记。
+内容指纹包含卡片字段、交付附件的文件名和摘要、核验实测值及依据。布局宽度、对象字段顺序、行动进度、回执、批注和 Agent 上下文均不影响指纹。相同内容跨版本复用标记，恢复到相同内容也会显示该内容已有的标记。
+
+## Agent 上下文信道
+
+`ap_agent_context` 复用 `board_id` 与 `target_id`（默认 `_board`，也可指向草稿或当前发布版中的任意卡片及子项），通过短标识符 `key` 区分不同主题条目。相同 `(board_id, target_id, key)` 写入时覆盖更新并保留原始创建时间，单条正文上限 64 KiB，单看板上限 50 条。
+
+Agent 上下文从草稿阶段起即可读写，不递增 `draftVersion`，不触发未发布变更提示，也不参与 Pulse 和「我理解了」计算。`get_board` 仅返回不含正文的轻量索引，正文通过专用接口按需拉取。写入与删除均追加审计事件 `agent_context_saved` / `agent_context_deleted` 并刷新看板更新时间。
 
 ## Pulse
 

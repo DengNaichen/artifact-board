@@ -64,8 +64,8 @@ async function checkDownload(attachment, token, bytes, disposition) {
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from(bytes));
 }
 const toolNames = async client => (await client.listTools()).tools.map(tool => tool.name).sort();
-const readTools = ['whoami', 'list_members', 'list_boards', 'get_board'];
-const collaborate = ['record_receipt', 'record_verification', 'comment'];
+const readTools = ['whoami', 'list_members', 'list_boards', 'get_board', 'get_agent_context'];
+const collaborate = ['record_receipt', 'record_verification', 'comment', 'save_agent_context', 'delete_agent_context'];
 const pass = text => console.log('PASS ' + text);
 const validator = new AjvJsonSchemaValidator();
 function resolveBinding(model, path) {
@@ -129,7 +129,7 @@ try {
   const second = JSON.parse(await readFile(new URL('../examples/data-sync-acceptance.json', import.meta.url), 'utf8'));
   assert.ok(validator.getValidator(catalog.documentSchema)(second).valid);
   assert.equal(new Set(documentSchema.parse(fixture).cards.map(card => card.type)).size, 4);
-  pass('health, session, CORS, eight MCP tools and one matching catalog resource');
+  pass('health, session, CORS, eleven MCP tools and one matching catalog resource');
 
   const invalids = [
     document => { document.cards[1].clauses[0].id = 'act_design'; },
@@ -464,6 +464,98 @@ try {
   assert.equal(old.understandings.terms.people.length, 1);
   assert.equal(old.understandings.brief.people.length, 1);
   pass('personal browser-only understanding, content changes, history, removal and MCP readback');
+
+  const ctxDoc = { title: 'Agent Channel', summary: 'Human summary only', cards: [
+    { id: 'plan', type: 'action', title: 'Plan', items: [{ id: 'act_impl', title: 'Implement', defaultStatus: 'todo' }] },
+    { id: 'delivery', type: 'deliverable', title: 'Delivery', markdown: 'Short human summary' }
+  ] };
+  const ctxDraft = await call(owner, 'save_draft', { document: ctxDoc });
+  const ctxBase = '/api/boards/' + ctxDraft.id;
+  assert.deepEqual(ctxDraft.agentContext, []);
+  const beforeKey = ctxDraft.understandings.delivery.key;
+  const ctxMarkUrl = ctxBase + '/understanding';
+  const markCtx = await fetch(origin + ctxMarkUrl, {
+    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cardId: 'delivery', revision: 0, draftVersion: 1, key: beforeKey, understood: true })
+  });
+  assert.equal(markCtx.status, 200);
+
+  const savedBoardCtx = await call(owner, 'save_agent_context', {
+    boardId: ctxDraft.id, key: 'handoff', summary: 'Repo and branch anchors',
+    body: 'repo: demo/service\nbranch: feat/sync\ncommand: npm test'
+  });
+  assert.equal(savedBoardCtx.targetId, '_board');
+  assert.equal(savedBoardCtx.key, 'handoff');
+  assert.equal(savedBoardCtx.revision, 0);
+  assert.equal(savedBoardCtx.actorId, me.id);
+  assert.equal(savedBoardCtx.sizeBytes, Buffer.byteLength(savedBoardCtx.body));
+
+  const savedCardCtx = await http(ctxBase + '/agent-context', peerToken, {
+    targetId: 'act_impl', key: 'constraints.v1', summary: 'Technical boundaries',
+    body: JSON.stringify({ avoid: ['drop_table'], retryPolicy: 'exponential' })
+  }, 'PUT');
+  assert.equal(savedCardCtx.status, 200);
+  assert.equal(savedCardCtx.body.targetId, 'act_impl');
+  assert.equal(savedCardCtx.body.actorId, colleague.id);
+
+  await expectStatus(ctxBase + '/agent-context', ownerToken, { targetId: 'missing_card', key: 'k1', body: 'x' }, 404, 'PUT');
+  await expectStatus(ctxBase + '/agent-context', ownerToken, { key: 'k1', body: 'x', revision: 2 }, 400, 'POST');
+  await expectStatus(ctxBase + '/agent-context', ownerToken, { key: 'constructor', body: 'x' }, 400, 'POST');
+  await expectStatus(ctxBase + '/agent-context', ownerToken, { key: 'too-big', body: 'a'.repeat(65 * 1024) }, 400, 'POST');
+  await assert.rejects(call(owner, 'save_agent_context', { boardId: ctxDraft.id, targetId: 'missing_card', key: 'k1', body: 'x' }), /"status":404/);
+
+  const draftAfterCtx = await call(peer, 'get_board', { boardId: ctxDraft.id, ref: 'draft' });
+  assert.equal(draftAfterCtx.draftMeta.draftVersion, 1);
+  assert.equal(draftAfterCtx.understandings.delivery.key, beforeKey);
+  assert.equal(draftAfterCtx.understandings.delivery.people.length, 1);
+  assert.equal(draftAfterCtx.agentContext.length, 2);
+  assert.ok(draftAfterCtx.agentContext.every(item => !('body' in item)));
+
+  const allCtx = await call(peer, 'get_agent_context', { boardId: ctxDraft.id });
+  assert.equal(allCtx.length, 2);
+  assert.deepEqual(allCtx, (await http(ctxBase + '/agent-context', peerToken)).body);
+  const filteredCtx = await call(owner, 'get_agent_context', { boardId: ctxDraft.id, targetId: 'act_impl', key: 'constraints.v1' });
+  assert.equal(filteredCtx.length, 1);
+  assert.equal(filteredCtx[0].body, savedCardCtx.body.body);
+  assert.deepEqual(await call(owner, 'get_agent_context', { boardId: ctxDraft.id, key: 'nonexistent' }), []);
+
+  const updatedBoardCtx = await call(peer, 'save_agent_context', {
+    boardId: ctxDraft.id, key: 'handoff', summary: 'Updated anchors',
+    body: 'repo: demo/service\ncommit: abc1234'
+  });
+  assert.equal(updatedBoardCtx.createdAt, savedBoardCtx.createdAt);
+  assert.equal(updatedBoardCtx.actorId, colleague.id);
+  assert.equal(updatedBoardCtx.summary, 'Updated anchors');
+
+  const ctxPublished = await expectStatus(ctxBase + '/publish', ownerToken, { expectedDraftVersion: 1 }, 200);
+  assert.equal(ctxPublished.currentRevision, 1);
+  assert.equal(ctxPublished.understandings.delivery.people.length, 1);
+  const deliveryCtx = await call(owner, 'save_agent_context', {
+    boardId: ctxDraft.id, targetId: 'delivery', key: 'repro', summary: 'Verification commands', body: 'npm run verify'
+  });
+  assert.equal(deliveryCtx.revision, 1);
+  const boardAfterDeliveryCtx = await call(owner, 'get_board', { boardId: ctxDraft.id, includeHistory: true });
+  assert.equal(boardAfterDeliveryCtx.draftMeta.hasUnpublishedChanges, false);
+  assert.equal(boardAfterDeliveryCtx.understandings.delivery.key, beforeKey);
+  assert.equal(boardAfterDeliveryCtx.understandings.delivery.people.length, 1);
+  assert.ok(boardAfterDeliveryCtx.history.some(event => event.type === 'agent_context_saved' && event.target_id === 'delivery'));
+
+  const delMcp = await call(owner, 'delete_agent_context', { boardId: ctxDraft.id, targetId: 'delivery', key: 'repro' });
+  assert.deepEqual(delMcp, { deleted: true, boardId: ctxDraft.id, targetId: 'delivery', key: 'repro' });
+  await assert.rejects(call(owner, 'delete_agent_context', { boardId: ctxDraft.id, targetId: 'delivery', key: 'repro' }), /"status":404/);
+  const delHttpQuery = await http(ctxBase + '/agent-context?targetId=act_impl&key=constraints.v1', ownerToken, undefined, 'DELETE');
+  assert.equal(delHttpQuery.status, 200);
+  assert.equal(delHttpQuery.body.deleted, true);
+  const delHttpBody = await http(ctxBase + '/agent-context', ownerToken, { key: 'handoff' }, 'DELETE');
+  assert.equal(delHttpBody.status, 200);
+  await expectStatus(ctxBase + '/agent-context?key=handoff', ownerToken, undefined, 404, 'DELETE');
+  const finalCtxBoard = await call(owner, 'get_board', { boardId: ctxDraft.id, includeHistory: true });
+  assert.deepEqual(finalCtxBoard.agentContext, []);
+  assert.equal(finalCtxBoard.understandings.delivery.people.length, 1);
+  assert.ok(finalCtxBoard.history.some(event => event.type === 'agent_context_deleted' && event.target_id === 'delivery'));
+  assert.equal((await http(ctxBase + '/ping')).body.lastEventId, finalCtxBoard.history[0].id);
+  pass('agent context channel on drafts and revisions, HTTP and MCP CRUD, isolation from human marks and audit');
+
   console.log('All end-to-end checks passed.');
 } finally {
   for (const client of clients.reverse()) await client.close().catch(() => {});

@@ -5,7 +5,8 @@ import { createBoardMcp } from './mcp.js';
 import { actorFromSessionCookie, handleGoogleCallback, handleGoogleStart, handleLogout, isGoogleOAuthEnabled } from './oauth.js';
 import {
   supportedCatalog, createSchema, listSchema, getSchema, idSchema, updateDraftSchema, publishSchema, rollbackSchema,
-  understandingSchema, receiptSchema, verificationSchema, commentSchema, resolveSchema, attachmentListSchema, attachmentDownloadSchema
+  understandingSchema, receiptSchema, verificationSchema, commentSchema, resolveSchema, attachmentListSchema, attachmentDownloadSchema,
+  agentContextListSchema, agentContextSaveSchema, agentContextDeleteSchema
 } from './schema.js';
 
 const loopback = hostname => ['localhost', '127.0.0.1', '[::1]'].includes(hostname);
@@ -107,8 +108,19 @@ async function routeApi(request, url, service) {
     if (!action) return json(await service.get(query(url, getSchema, boardId)));
     if (action === 'ping') return json(await service.ping(query(url, idSchema, boardId)));
     if (action === 'attachments') return json(await service.listAttachments(query(url, attachmentListSchema, boardId)));
+    if (action === 'agent-context') return json(await service.getAgentContext(query(url, agentContextListSchema, boardId)));
     const download = action.match(/^attachments\/([^/]+)$/);
     if (download) return attachmentResponse(await service.downloadAttachment(parseInput(attachmentDownloadSchema, { boardId, attachmentId: download[1] })));
+  }
+  if (action === 'agent-context') {
+    if (method === 'POST' || method === 'PUT') return json(await service.saveAgentContext(await payload(request, agentContextSaveSchema, boardId)));
+    if (method === 'DELETE') {
+      const input = url.searchParams.has('key') || url.searchParams.has('targetId')
+        ? query(url, agentContextDeleteSchema, boardId)
+        : await payload(request, agentContextDeleteSchema, boardId);
+      return json(await service.deleteAgentContext(input));
+    }
+    throw new AppError('Method not allowed.', 405);
   }
   if (method === 'POST' && action === 'understanding') {
     if (request.headers.has('authorization') || request.headers.get('origin') !== url.origin) {
