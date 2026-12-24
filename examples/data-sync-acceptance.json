@@ -11,7 +11,7 @@
       "title": "对账条款",
       "markdown": "使用同一批次水位对账，明确差异原因后签收。",
       "clauses": [
-        { "id": "cl_rows", "title": "行数一致", "condition": "所有核心表行数差异为零", "requiredEvidence": "双侧行数对账报告", "requiredApprovers": ["Workspace"], "proposed": null },
+        { "id": "cl_rows", "title": "行数一致", "condition": "所有核心表行数差异为零", "requiredEvidence": "双侧行数对账报告", "requiredApprovers": [], "proposed": null },
         { "id": "cl_latency", "title": "同步时效", "condition": "端到端延迟小于 5 分钟", "requiredEvidence": "连续 24 小时监测", "requiredApprovers": [], "proposed": null }
       ]
     },

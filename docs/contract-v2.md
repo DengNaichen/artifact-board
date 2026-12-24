@@ -61,7 +61,7 @@ Cross-cutting primitives:
           "condition": "明确 ods 与 source_snapshot 分层职责及清理排期",
           "requiredEvidence": "Schema 规划说明与核验记录",
           "proposed": null,
-          "requiredApprovers": ["甲方评审"]
+          "requiredApproverIds": ["google:123"]
         }
       ]
     },
@@ -111,20 +111,23 @@ Cross-cutting primitives:
 ### ID Rules
 All IDs (`card.id`, `clause.id`, `action.item.id`, `artifact.id`, `verification.entry.id`) match `^[A-Za-z][A-Za-z0-9_-]{0,63}$`, exclude JS prototype keys and `root`, and are unique within a Board document. Max serialized UTF-8 document size: 250 KiB.
 
-## 3. Roles & Permissions
+## 3. Workspace members
 
-- `owner`: full access (read/write draft, publish, rollback, receipts, verifications, comments, shares/revoke).
-- `editor` (scoped to one board): read published & draft, `save_draft`, `record_receipt`, `record_verification`, `comment`. Cannot publish, rollback, or manage shares.
-- `reviewer` (scoped to one board): read published & historical revisions only (draft hidden: 403 on `ref=draft`, 404 if unpublished `currentRevision=0`), `record_receipt`, `record_verification`, `comment`.
-- `viewer` (scoped to one board): read published & historical revisions & comments only. All writes 403.
+One instance is one workspace. All admitted members can read, edit and publish every board. The server derives the actor from the Google session or personal token. The member ID uses the Google subject and stays stable across name changes.
+
+The optional document field `recipientIds` identifies intended readers by member ID. It is also supported by `update_meta` (use an empty array to clear). It grants no permissions and sends no messages. Board detail provides `createdBy` from the initial creation event and `recipients` with current labels. The creator is independent of subsequent editors and the assigned owner.
+
+Use `ownerId` on the document and action items, and `requiredApproverIds` on agreement clauses and proposals. Get the IDs from `list_members`. The server fills in display labels. A board with no owner defaults to its creator. Free-text owners remain available for descriptive labels. For old clients, unique signer names are resolved on save. Unknown and ambiguous names require explicit IDs. Member records expose the verified work name in `alias`, the original Google name in `profileName`, and the preferred name in `label`. Explicit signer IDs always take precedence. On legacy name-only clauses, `BoardDetail.legacySignerIds` maps exact verified aliases to member IDs without rewriting the document. Unbound slots are locked. Attempts to sign for someone else return 403. Unassigned clauses are open to all members.
 
 ## 4. HTTP REST API (`/api/*`)
 
-Auth: `Authorization: Bearer <token>` (workspace token, `local-demo-token` when `LOCAL_DEMO=true` on loopback, or 64-hex share token). When `LOCAL_DEMO=true` on loopback without header, defaults to `owner` (`Workspace`).
+Use a Google session cookie or `Authorization: Bearer <personal-token>`. Loopback demo mode also accepts `local-demo-token` and `local-peer-token`.
 
 - `GET /` -> JSON health (when static assets not mounted) OR SPA `index.html` (when `web/dist` assets are mounted).
-- `GET /review` -> serves SPA `index.html` (frontend reads secret token from `location.hash.slice(1)` and sends `Authorization: Bearer <token>`).
-- `GET /api/session` -> `{ actor: { id, label, role, boardId? } }`
+- `GET /api/session` returns `{ actor: { id, label, alias, profileName, email, picture } }`.
+- `GET /api/members` returns an array of admitted members who have signed in.
+- `POST /api/me/token` rotates the personal token and returns `{ token }` once. `DELETE /api/me/token` revokes it. Both require a same-origin browser session.
+
 - `GET /api/catalog` & `GET /a2ui/v1_0/catalog.json` -> A2UI v1.0 Custom Catalog JSON Schema (`https://artifact-board.local/a2ui/v1_0/catalog.json`) + document schema.
 - `GET /api/boards?project=...` -> `BoardSummary[]`:
   `{ id, project, title, summary, owner, dueDate, currentRevision, hasDraft, hasUnpublishedChanges, draftVersion, cardCount, pulse, updatedAt }`
@@ -149,15 +152,14 @@ Auth: `Authorization: Bearer <token>` (workspace token, `local-demo-token` when 
       "staleReceiptCount": 0
     },
     "actionStates": { "act_arch": { "status": "done", "note": "", "updatedAt": "..." } },
-    "verifications": { "ver_rows": { "observed": "64/64 表 0 差异", "status": "passed", "evidenceRef": "...", "actorLabel": "Workspace", "updatedAt": "..." } },
+    "verifications": { "ver_rows": { "observed": "64/64 表 0 差异", "status": "passed", "evidenceRef": "...", "actorId": "google:123", "actorLabel": "Sam", "updatedAt": "..." } },
     "receipts": { "cl_schema": [{ "id": "...", "actorId": "...", "actorLabel": "甲方评审", "action": "approved", "note": "...", "revision": 2, "stale": false, "createdAt": "..." }] },
     "comments": [{ "id": "...", "boardId": "...", "targetId": "schedule", "parentId": null, "revision": 2, "body": "...", "attachmentIds": [], "actorId": "...", "actorLabel": "甲方评审", "status": "open", "resolvedBy": null, "resolvedAt": null, "createdAt": "..." }],
     "attachments": [],
     "commentCounts": { "schedule": 2 },
     "revisions": [{ "revision": 2, "revisionId": "...", "changelog": "...", "actorLabel": "...", "createdAt": "..." }],
     "history": [],
-    "draftMeta": { "baseRevision": 2, "draftVersion": 3, "hasUnpublishedChanges": true, "actorLabel": "Workspace", "updatedAt": "..." },
-    "role": "owner",
+    "draftMeta": { "baseRevision": 2, "draftVersion": 3, "hasUnpublishedChanges": true, "actorId": "google:123", "actorLabel": "Sam", "updatedAt": "..." },
     "canInteract": true,
     "createdAt": "...",
     "updatedAt": "...",
@@ -172,27 +174,25 @@ Auth: `Authorization: Bearer <token>` (workspace token, `local-demo-token` when 
 - `POST /api/boards/:id/verifications` -> `{ revision, entryId, status: 'untested'|'blocked'|'passed'|'failed', observed?, evidenceRef? }` -> `BoardDetail`
 - `POST /api/boards/:id/comments` -> `{ revision, targetId, parentId?, body, attachmentIds? }` -> `Comment`
 - `POST /api/boards/:id/comments/resolve` -> `{ commentId, status: 'resolved'|'open' }` -> `Comment`
-- `GET /api/boards/:id/shares` -> `Share[]`
-- `POST /api/boards/:id/shares` -> `{ recipient, role: 'viewer'|'reviewer'|'editor' }` -> `{ id, boardId, recipient, role, url, mcpUrl, mcpToken }`
-- `POST /api/boards/:id/revoke` -> `{ shareId }` -> `{ ok: true }`
 
 ## 5. MCP Server (`/mcp`, Streamable HTTP)
 
 ### Resource
 - `artifact://catalog` (read-only JSON): returns full A2UI v1.0 Custom Catalog & Board Document Schema.
 
-### 7 Core Tools (Role-Filtered)
-1. `list_boards` (all roles): `{ project? }` -> `BoardSummary[]`
-2. `get_board` (all roles): `{ boardId, ref?: 'published'|'draft'|number, includeHistory?: boolean }` -> `BoardDetail`
-3. `save_draft` (owner, editor):
-   - Create mode (owner only, omit `boardId`): `{ document, publishImmediately?: boolean, changelog? }`
+### 8 Core Tools
+1. `list_boards`: `{ project? }` -> `BoardSummary[]`
+2. `get_board`: `{ boardId, ref?: 'published'|'draft'|number, includeHistory?: boolean }` -> `BoardDetail`
+3. `save_draft`:
+   - Create mode (omit `boardId`): `{ document }` (always creates a draft; publishing happens in the web UI or HTTP API)
    - Update mode (`boardId` + `expectedDraftVersion`): `{ boardId, expectedDraftVersion, mode: 'replace'|'patch', document?, operations? }`
-4. `publish` (owner only): `{ boardId, expectedDraftVersion?, expectedRevision?, changelog? }`
-5. `record_receipt` (owner, editor, reviewer): `{ boardId, revision, targetId, action, note?, actionStatus? }`
-6. `record_verification` (owner, editor, reviewer): `{ boardId, revision, entryId, status, observed?, evidenceRef? }`
-7. `comment` (owner, editor, reviewer):
+4. `record_receipt`: `{ boardId, revision, targetId, action, note?, actionStatus? }`
+5. `record_verification`: `{ boardId, revision, entryId, status, observed?, evidenceRef? }`
+6. `comment`:
    - `op: 'add'` -> `{ boardId, revision, targetId, parentId?, body, attachmentIds? }`
    - `op: 'resolve' | 'reopen'` -> `{ boardId, commentId }`
+7. `whoami` returns the current member.
+8. `list_members` returns the workspace directory.
 
 ## 6. Attachments & Screenshots Extension (v2.1)
 
@@ -222,7 +222,7 @@ Auth: `Authorization: Bearer <token>` (workspace token, `local-demo-token` when 
   "contentType": "image/png",
   "sizeBytes": 48210,
   "sha256": "hex...",
-  "actorId": "share:...",
+  "actorId": "google:...",
   "actorLabel": "甲方评审",
   "createdAt": "2026-12-23T...",
   "url": "/api/boards/<boardId>/attachments/<id>"
@@ -230,12 +230,12 @@ Auth: `Authorization: Bearer <token>` (workspace token, `local-demo-token` when 
 ```
 
 ### HTTP Endpoints
-- `POST /api/boards/:id/attachments` (`owner`, `editor`, `reviewer`; `viewer` -> 403):
+- `POST /api/boards/:id/attachments`:
   - `multipart/form-data` with `file` (required, max 10 MiB) and optional `targetId` (defaults to `'_board'`; validated against identifier/`_board`).
   - Allowed MIME types: `image/png`, `image/jpeg`, `image/webp`, `image/gif`, `application/pdf`, `text/csv`, `text/plain`, `text/markdown`, `application/json`, `application/zip`, `application/octet-stream` (only when filename ends with `.csv`, `.log`, `.sql`, `.json`, `.zip`, `.md`, `.txt`, `.pdf`). Reject SVG/HTML/JS (`400`).
   - Returns `201` with Attachment JSON. Also logs `attachment_uploaded` event into `ap_events`.
-- `GET /api/boards/:id/attachments?targetId=...` (all roles with read access): returns `Attachment[]`.
-- `GET /api/boards/:id/attachments/:attachmentId` (all roles with read access, Bearer auth): streams binary from R2 with `Content-Type`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`, `Cache-Control: private, no-store`, and `Content-Disposition: inline` for safe images (`png/jpeg/webp/gif`) or `attachment` for all other files, with a safely escaped filename.
+- `GET /api/boards/:id/attachments?targetId=...`: returns `Attachment[]`.
+- `GET /api/boards/:id/attachments/:attachmentId`: streams binary from R2 with `Content-Type`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`, `Cache-Control: private, no-store`, and `Content-Disposition: inline` for safe images (`png/jpeg/webp/gif`) or `attachment` for all other files, with a safely escaped filename.
 - `GET /api/boards/:id` (`BoardDetail`) now includes `attachments: Attachment[]`, and each item in `comments[]` includes `attachmentIds: string[]`.
 - `POST /api/boards/:id/comments` and MCP `comment` (`op: 'add'`) accept optional `attachmentIds?: string[]` (at most 10 UUIDs, validated to exist on the same `boardId`).
 

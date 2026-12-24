@@ -4,16 +4,23 @@ import type {
   BoardDetail,
   BoardRef,
   BoardSummary,
+  CardUnderstandingState,
   CommentItem,
-  CreatedShare,
   PingResponse,
   ReceiptAction,
   SessionInfo,
-  ShareItem,
   VerificationStatus,
 } from '../types/board';
 import { validateAttachmentFile } from '../types/board';
 import { demoStore } from './demoStore';
+
+export interface AgentConnection {
+  id: string;
+  name: string;
+  host: string;
+  createdAt: number;
+  expiresAt: number;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -29,63 +36,6 @@ export function isDemoMode(): boolean {
   return params.get('demo') === '1';
 }
 
-export function isReviewRoute(): boolean {
-  if (typeof window === 'undefined') return false;
-  return window.location.pathname === '/review' || window.location.pathname.startsWith('/review/');
-}
-
-let cachedShareToken: string | null = null;
-const WORKSPACE_TOKEN_KEY = 'ab_workspace_token';
-
-export function setWorkspaceToken(token: string | null): void {
-  if (typeof window === 'undefined') return;
-  try {
-    if (token && token.trim()) {
-      sessionStorage.setItem(WORKSPACE_TOKEN_KEY, token.trim());
-    } else {
-      sessionStorage.removeItem(WORKSPACE_TOKEN_KEY);
-    }
-  } catch {
-    // Ignore storage restrictions
-  }
-}
-
-export function getAuthToken(): string | null {
-  if (typeof window === 'undefined') return null;
-  if (isReviewRoute()) {
-    const rawHash = window.location.hash.replace(/^#/, '').trim();
-    if (rawHash) {
-      cachedShareToken = rawHash;
-      try {
-        sessionStorage.setItem('ab_review_token', rawHash);
-      } catch {
-        // Ignore storage restrictions
-      }
-      return rawHash;
-    }
-    if (cachedShareToken) return cachedShareToken;
-    try {
-      const stored = sessionStorage.getItem('ab_review_token');
-      if (stored) {
-        cachedShareToken = stored;
-        return stored;
-      }
-    } catch {
-      // Ignore storage restrictions
-    }
-  }
-  const params = new URLSearchParams(window.location.search);
-  const queryToken = params.get('token');
-  if (queryToken) return queryToken;
-  try {
-    const saved = sessionStorage.getItem(WORKSPACE_TOKEN_KEY);
-    if (saved) return saved;
-  } catch {
-    // Ignore storage restrictions
-  }
-  return null;
-}
-
 async function parseErrorResponse(res: Response): Promise<ApiError> {
   let message = `HTTP ${res.status}`;
   try {
@@ -99,13 +49,9 @@ async function parseErrorResponse(res: Response): Promise<ApiError> {
 }
 
 async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const token = getAuthToken();
   const headers = new Headers(init.headers ?? {});
   if (!headers.has('Content-Type') && init.body) {
     headers.set('Content-Type', 'application/json');
-  }
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
   }
 
   const res = await fetch(path, { credentials: 'same-origin', ...init, headers });
@@ -177,7 +123,6 @@ export const apiClient = {
   },
 
   async logout(): Promise<void> {
-    setWorkspaceToken(null);
     if (isDemoMode()) return;
     await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' });
   },
@@ -202,6 +147,17 @@ export const apiClient = {
   async ping(boardId: string): Promise<PingResponse> {
     if (isDemoMode()) return demoStore.ping(boardId);
     return requestJson<PingResponse>(`/api/boards/${encodeURIComponent(boardId)}/ping`);
+  },
+
+  async markUnderstanding(board: BoardDetail, cardId: string, key: string, understood: boolean) {
+    if (isDemoMode()) return demoStore.markUnderstanding(board.id, cardId, key, understood);
+    return requestJson<CardUnderstandingState>(`/api/boards/${encodeURIComponent(board.id)}/understanding`, {
+      method: 'POST',
+      body: JSON.stringify({
+        cardId, key, understood, revision: board.revision,
+        draftVersion: board.ref === 'draft' ? board.draftMeta?.draftVersion : undefined,
+      }),
+    });
   },
 
   async publish(
@@ -291,11 +247,7 @@ export const apiClient = {
     if (isDemoMode()) {
       return demoStore.uploadAttachment(boardId, file, targetId);
     }
-    const token = getAuthToken();
     const headers = new Headers();
-    if (token) {
-      headers.set('Authorization', `Bearer ${token}`);
-    }
     const formData = new FormData();
     formData.append('file', file);
     if (targetId) {
@@ -328,11 +280,7 @@ export const apiClient = {
         const resolved = await demoStore.resolveAttachmentBlobUrl(url);
         return rememberBlobUrl(url, resolved);
       }
-      const token = getAuthToken();
       const headers = new Headers();
-      if (token) {
-        headers.set('Authorization', `Bearer ${token}`);
-      }
       const res = await fetch(url, { credentials: 'same-origin', headers });
       if (!res.ok) {
         throw await parseErrorResponse(res);
@@ -375,27 +323,25 @@ export const apiClient = {
     });
   },
 
-  async listShares(boardId: string): Promise<ShareItem[]> {
-    if (isDemoMode()) return demoStore.listShares(boardId);
-    return requestJson<ShareItem[]>(`/api/boards/${encodeURIComponent(boardId)}/shares`);
+  async listMembers(): Promise<SessionInfo['actor'][]> {
+    if (isDemoMode()) return [
+      demoStore.getSession().actor,
+      { id: 'actor-delivery', label: '交付负责人', email: 'delivery@demo.invalid' },
+      { id: 'actor-acceptance', label: '验收负责人', email: 'acceptance@demo.invalid' },
+      { id: 'actor-reviewer', label: '甲方评审', email: 'reviewer@demo.invalid' },
+    ];
+    return requestJson('/api/members');
   },
 
-  async createShare(
-    boardId: string,
-    payload: { recipient: string; role: 'viewer' | 'reviewer' | 'editor' },
-  ): Promise<CreatedShare> {
-    if (isDemoMode()) return demoStore.createShare(boardId, payload);
-    return requestJson<CreatedShare>(`/api/boards/${encodeURIComponent(boardId)}/shares`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+  async connections(): Promise<AgentConnection[]> {
+    return requestJson('/api/me/connections');
   },
 
-  async revokeShare(boardId: string, shareId: string): Promise<{ ok: true }> {
-    if (isDemoMode()) return demoStore.revokeShare(boardId, shareId);
-    return requestJson<{ ok: true }>(`/api/boards/${encodeURIComponent(boardId)}/revoke`, {
-      method: 'POST',
-      body: JSON.stringify({ shareId }),
-    });
+  async disconnect(id: string) {
+    return requestJson('/api/me/connections/' + encodeURIComponent(id), { method: 'DELETE' });
+  },
+
+  async changeToken(create: boolean): Promise<{ token: string | null }> {
+    return requestJson('/api/me/token', { method: create ? 'POST' : 'DELETE' });
   },
 };

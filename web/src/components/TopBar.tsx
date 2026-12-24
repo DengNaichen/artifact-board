@@ -7,11 +7,10 @@ interface TopBarProps {
   boards: BoardSummary[];
   currentBoard: BoardDetail;
   activeRef: BoardRef;
-  isReviewMode: boolean;
+  members: React.ReactNode;
   onSelectBoard: (boardId: string) => void;
   onSelectRef: (ref: BoardRef) => void;
   onJumpTo: (elementId: string) => void;
-  onOpenShare: () => void;
   onOpenPublish: () => void;
 }
 
@@ -19,11 +18,10 @@ export function TopBar({
   boards,
   currentBoard,
   activeRef,
-  isReviewMode,
+  members,
   onSelectBoard,
   onSelectRef,
   onJumpTo,
-  onOpenShare,
   onOpenPublish,
 }: TopBarProps) {
   const { theme, toggleTheme } = useTheme();
@@ -50,11 +48,8 @@ export function TopBar({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const canSeeDraft = currentBoard.role === 'owner' || currentBoard.role === 'editor';
-  const isOwner = currentBoard.role === 'owner';
   const hasPublished = currentBoard.currentRevision > 0;
   const showPublishButton =
-    isOwner &&
     (Boolean(currentBoard.draftMeta?.hasUnpublishedChanges) ||
       currentBoard.currentRevision === 0 ||
       activeRef === 'draft');
@@ -77,52 +72,46 @@ export function TopBar({
         <div className="topbar-left" ref={leftRef}>
           <span className="brand-badge" aria-hidden="true">Y</span>
 
-          {isReviewMode ? (
-            <span className="board-title-static">{currentBoard.document.title}</span>
-          ) : (
-            <>
-              <button
-                type="button"
-                className="board-trigger"
-                aria-expanded={boardMenuOpen}
-                aria-haspopup="menu"
-                onClick={() => setBoardMenuOpen((prev) => !prev)}
-              >
-                <span className="board-trigger-text">{currentBoard.document.title}</span>
-                <svg className="board-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                  <path
-                    d="M4 6l4 4 4-4"
-                    stroke="currentColor"
-                    strokeWidth="1.6"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              </button>
+          <button
+            type="button"
+            className="board-trigger"
+            aria-expanded={boardMenuOpen}
+            aria-haspopup="menu"
+            onClick={() => setBoardMenuOpen((prev) => !prev)}
+          >
+            <span className="board-trigger-text">{currentBoard.document.title}</span>
+            <svg className="board-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M4 6l4 4 4-4"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
 
-              {boardMenuOpen && (
-                <div className="dropdown-menu" role="menu">
-                  <div className="dropdown-label">切换任务 Board</div>
-                  {boards.map((b) => (
-                    <button
-                      key={b.id}
-                      type="button"
-                      role="menuitem"
-                      className={`dropdown-item${b.id === currentBoard.id ? ' active' : ''}`}
-                      onClick={() => {
-                        setBoardMenuOpen(false);
-                        if (b.id !== currentBoard.id) onSelectBoard(b.id);
-                      }}
-                    >
-                      <span className="dropdown-item-title">{b.title}</span>
-                      <span className="dropdown-item-meta num">
-                        {b.dueDate || (b.currentRevision > 0 ? `v${b.currentRevision}` : 'Draft')}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </>
+          {boardMenuOpen && (
+            <div className="dropdown-menu" role="menu">
+              <div className="dropdown-label">切换任务 Board</div>
+              {boards.map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  role="menuitem"
+                  className={`dropdown-item${b.id === currentBoard.id ? ' active' : ''}`}
+                  onClick={() => {
+                    setBoardMenuOpen(false);
+                    if (b.id !== currentBoard.id) onSelectBoard(b.id);
+                  }}
+                >
+                  <span className="dropdown-item-title">{b.title}</span>
+                  <span className="dropdown-item-meta num">
+                    {b.dueDate || (b.currentRevision > 0 ? `v${b.currentRevision}` : 'Draft')}
+                  </span>
+                </button>
+              ))}
+            </div>
           )}
         </div>
 
@@ -169,9 +158,6 @@ export function TopBar({
                 onClick={() => onJumpTo(firstAgreement.id)}
               >
                 <span>约定</span>
-                <strong>
-                  {pulse.agreementSummary.approved}/{pulse.agreementSummary.total}
-                </strong>
               </button>
             </>
           )}
@@ -185,9 +171,6 @@ export function TopBar({
                 onClick={() => onJumpTo(firstAction.id)}
               >
                 <span>行动</span>
-                <strong>
-                  {pulse.actionSummary.done}/{pulse.actionSummary.total}
-                </strong>
               </button>
             </>
           )}
@@ -201,9 +184,6 @@ export function TopBar({
                 onClick={() => onJumpTo(firstVerify.id)}
               >
                 <span>核验</span>
-                <strong>
-                  {pulse.verificationSummary.passed}/{pulse.verificationSummary.total}
-                </strong>
               </button>
             </>
           )}
@@ -211,18 +191,16 @@ export function TopBar({
 
         <div className="topbar-right">
           <div className="ver-switch" role="group" aria-label="版本切换" ref={revRef}>
-            {canSeeDraft && (
-              <button
-                type="button"
-                className={`ver-opt${activeRef === 'draft' ? ' active' : ''}`}
-                onClick={() => {
-                  setRevMenuOpen(false);
-                  onSelectRef('draft');
-                }}
-              >
-                Draft
-              </button>
-            )}
+            <button
+              type="button"
+              className={`ver-opt${activeRef === 'draft' ? ' active' : ''}`}
+              onClick={() => {
+                setRevMenuOpen(false);
+                onSelectRef('draft');
+              }}
+            >
+              Draft
+            </button>
 
             {hasPublished && (
               <button
@@ -326,17 +304,11 @@ export function TopBar({
             )}
           </button>
 
-          {isOwner && (
-            <>
-              <button type="button" className="btn-ghost" onClick={onOpenShare}>
-                分享
-              </button>
-              {showPublishButton && (
-                <button type="button" className="btn-publish" onClick={onOpenPublish}>
-                  发布
-                </button>
-              )}
-            </>
+          {members}
+          {showPublishButton && (
+            <button type="button" className="btn-publish" onClick={onOpenPublish}>
+              发布
+            </button>
           )}
         </div>
       </div>

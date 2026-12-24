@@ -1,17 +1,16 @@
+import { UnderstandingContext } from './components/CardUnderstanding';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiError,
   apiClient,
   clearAttachmentBlobCache,
   isDemoMode,
-  isReviewRoute,
-  setWorkspaceToken,
 } from './api/client';
 import { BentoDock } from './components/BentoDock';
 import { CardDrawer } from './components/CardDrawer';
 import { ImageLightbox, type LightboxImageItem } from './components/ImageLightbox';
 import { PublishModal } from './components/PublishModal';
-import { ShareModal } from './components/ShareModal';
+import { Members } from './components/Members';
 import { TopBar } from './components/TopBar';
 import { ActionCard } from './components/cards/ActionCard';
 import { AgreementCard, type CrossRefLink } from './components/cards/AgreementCard';
@@ -48,15 +47,12 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [authRequired, setAuthRequired] = useState(false);
   const [googleEnabled, setGoogleEnabled] = useState(false);
-  const [showTokenLogin, setShowTokenLogin] = useState(false);
-  const [tokenInput, setTokenInput] = useState('');
   const [authNonce, setAuthNonce] = useState(0);
 
   const [drawerCardId, setDrawerCardId] = useState<string | null>(null);
   const [requestedClauseId, setRequestedClauseId] = useState<string | null>(null);
   const [lightboxItem, setLightboxItem] = useState<LightboxImageItem | null>(null);
   const [publishOpen, setPublishOpen] = useState(false);
-  const [shareOpen, setShareOpen] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
 
   const [toast, setToast] = useState<string | null>(null);
@@ -64,7 +60,6 @@ export function App() {
   const pingSigRef = useRef<string | null>(null);
 
   const demo = isDemoMode();
-  const reviewRoute = isReviewRoute();
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -76,7 +71,6 @@ export function App() {
     }, 2200);
   }, []);
 
-  const isReviewMode = reviewRoute || Boolean(session?.actor.boardId);
 
   const loadBoard = useCallback(async (boardId: string, ref: BoardRef, silent = false) => {
     if (!silent) setError(null);
@@ -93,7 +87,7 @@ export function App() {
     }
   }, []);
 
-  // Initial bootstrap: session -> board list / review target -> board detail
+  // Initial bootstrap: session -> board list -> board detail
   useEffect(() => {
     let cancelled = false;
 
@@ -105,17 +99,6 @@ export function App() {
         const sess = await apiClient.getSession();
         if (cancelled) return;
         setSession(sess);
-
-        const defaultRefForRole: BoardRef =
-          sess.actor.role === 'owner' || sess.actor.role === 'editor' ? 'draft' : 'published';
-
-        if (sess.actor.boardId) {
-          const detail = await apiClient.getBoard(sess.actor.boardId, defaultRefForRole);
-          if (cancelled) return;
-          setBoard(detail);
-          setActiveRef(defaultRefForRole);
-          return;
-        }
 
         const list = await apiClient.listBoards();
         if (cancelled) return;
@@ -131,12 +114,8 @@ export function App() {
         const initialSummary =
           list.find((item) => item.id === requestedBoardId) ?? list[0];
 
-        const initialRef: BoardRef =
-          initialSummary.currentRevision > 0 && !(defaultRefForRole === 'draft' && initialSummary.hasUnpublishedChanges)
-            ? 'published'
-            : defaultRefForRole === 'draft' && initialSummary.hasDraft
-              ? 'draft'
-              : 'published';
+        const initialRef: BoardRef = initialSummary.currentRevision && !initialSummary.hasUnpublishedChanges
+          ? 'published' : 'draft';
 
         const detail = await apiClient.getBoard(initialSummary.id, initialRef);
         if (cancelled) return;
@@ -145,16 +124,12 @@ export function App() {
       } catch (err) {
         if (cancelled) return;
         if (err instanceof ApiError && err.status === 401) {
-          if (isReviewRoute()) {
-            setError('访问凭证无效或已过期，请确认分享链接中的 Token。');
-          } else {
-            const status = await apiClient.getAuthStatus();
-            if (cancelled) return;
-            setGoogleEnabled(status.googleEnabled);
-            setAuthRequired(true);
-          }
+          const status = await apiClient.getAuthStatus();
+          if (cancelled) return;
+          setGoogleEnabled(status.googleEnabled);
+          setAuthRequired(true);
         } else if (err instanceof ApiError && err.status === 403) {
-          setError('当前角色无权访问该看板内容。');
+          setError('无法访问工作区，请重新登录。');
         } else {
           setError(err instanceof Error ? err.message : '无法连接 Artifact Board 服务');
         }
@@ -169,13 +144,19 @@ export function App() {
     };
   }, [authNonce]);
 
+  useEffect(() => {
+    if (!board?.id || demo) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set('board', board.id);
+    window.history.replaceState(null, '', url);
+  }, [board?.id, demo]);
+
   // Keyboard Escape handler
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
         setDrawerCardId(null);
         setPublishOpen(false);
-        setShareOpen(false);
       }
     }
     window.addEventListener('keydown', onKeyDown);
@@ -202,17 +183,17 @@ export function App() {
           const refreshed = await apiClient.getBoard(boardId, activeRef);
           if (!active) return;
           setBoard(refreshed);
-          if (!isReviewMode) {
-            apiClient
-              .listBoards()
-              .then((list) => {
-                if (active) setBoards(list);
-              })
-              .catch(() => {});
-          }
+          apiClient
+            .listBoards()
+            .then((list) => {
+              if (active) setBoards(list);
+            })
+            .catch(() => {});
         }
-      } catch {
-        // Silent background polling failure; retry next tick
+      } catch (error) {
+        if (active && error instanceof ApiError && error.status === 401) {
+          window.location.reload();
+        }
       }
     }
 
@@ -224,7 +205,7 @@ export function App() {
       active = false;
       window.clearInterval(timer);
     };
-  }, [board?.id, activeRef, demo, isReviewMode]);
+  }, [board?.id, activeRef, demo]);
 
   // Reset ping signature when switching boards
   useEffect(() => {
@@ -242,7 +223,7 @@ export function App() {
     activeRef < board.currentRevision;
 
   const handleJumpTo = useCallback(
-    (elementId: string, opts?: { openClauseId?: string; openSigner?: string }) => {
+    (elementId: string, opts?: { openClauseId?: string }) => {
       if (opts?.openClauseId) {
         setRequestedClauseId(opts.openClauseId);
       }
@@ -307,13 +288,7 @@ export function App() {
     setLightboxItem(null);
     clearAttachmentBlobCache();
     const summary = boards.find((b) => b.id === nextBoardId);
-    const canSeeDraft = session?.actor.role === 'owner' || session?.actor.role === 'editor';
-    const nextRef: BoardRef =
-      summary && summary.currentRevision > 0 && !(canSeeDraft && summary.hasUnpublishedChanges)
-        ? 'published'
-        : canSeeDraft && (summary?.hasDraft ?? true)
-          ? 'draft'
-          : 'published';
+    const nextRef: BoardRef = summary?.currentRevision && !summary.hasUnpublishedChanges ? 'published' : 'draft';
     try {
       const detail = await loadBoard(nextBoardId, nextRef);
       showToast(`已切换至：${detail.document.title}`);
@@ -328,6 +303,21 @@ export function App() {
       await loadBoard(board.id, nextRef);
     } catch (err) {
       showToast(err instanceof Error ? err.message : '切换版本失败');
+    }
+  }
+
+  async function handleUnderstanding(cardId: string, key: string, understood: boolean) {
+    if (!board || isHistoricalReadOnly) return;
+    try {
+      const state = await apiClient.markUnderstanding(board, cardId, key, understood);
+      setBoard(current => {
+        if (current?.id !== board.id || current.understandings?.[cardId]?.key !== key ||
+            current.ref !== board.ref || current.revision !== board.revision) return current;
+        return { ...current, understandings: { ...current.understandings, [cardId]: state } };
+      });
+    } catch (error) {
+      showToast(error instanceof ApiError && error.status === 409
+        ? '卡片已更新，请重新阅读后再标记。' : '未能更新理解标记，请重试。');
     }
   }
 
@@ -473,9 +463,7 @@ export function App() {
       setBoard(published);
       setActiveRef('published');
       setPublishOpen(false);
-      if (!isReviewMode) {
-        apiClient.listBoards().then(setBoards).catch(() => {});
-      }
+      apiClient.listBoards().then(setBoards).catch(() => {});
       showToast(`已发布不可变快照 v${published.currentRevision}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : '发布失败');
@@ -507,15 +495,6 @@ export function App() {
     setSession(null);
     setBoard(null);
     setBoards([]);
-    setAuthNonce((n) => n + 1);
-  }
-
-  function handleTokenSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    const cleaned = tokenInput.trim();
-    if (!cleaned) return;
-    setWorkspaceToken(cleaned);
-    setTokenInput('');
     setAuthNonce((n) => n + 1);
   }
 
@@ -571,35 +550,13 @@ export function App() {
             </a>
           )}
 
-          <div className="auth-alt">
-            {googleEnabled && !showTokenLogin ? (
-              <button
-                type="button"
-                className="btn-ghost"
-                onClick={() => setShowTokenLogin(true)}
-              >
-                或使用访问令牌登录
-              </button>
-            ) : (
-              <form className="auth-token-form" onSubmit={handleTokenSubmit}>
-                <input
-                  type="password"
-                  className="field-input"
-                  placeholder="输入 WORKSPACE_TOKEN"
-                  value={tokenInput}
-                  onChange={(e) => setTokenInput(e.target.value)}
-                  autoComplete="off"
-                />
-                <button type="submit" className={googleEnabled ? 'btn-neutral' : 'btn-accent'}>
-                  进入工作区
-                </button>
-              </form>
-            )}
-          </div>
+          {!googleEnabled && <p className="auth-notice">此实例尚未配置 Google 登录。</p>}
         </div>
       </div>
     );
   }
+
+  const members = session && <Members me={session.actor} onLogout={handleLogout} />;
 
   if (error || !board) {
     return (
@@ -608,18 +565,10 @@ export function App() {
         <div className="card-meta">
           {error || '当前工作区还没有创建 Board，可通过 MCP save_draft 或 API 创建。'}
         </div>
+        {members}
       </div>
     );
   }
-
-  const modeNote =
-    activeRef === 'draft'
-      ? board.draftMeta?.hasUnpublishedChanges
-        ? `Draft · 待发布 (基于 v${board.currentRevision})`
-        : 'Draft · 已与线上同步'
-      : isHistoricalReadOnly
-        ? `v${board.revision} · 历史只读快照`
-        : `v${board.revision} · 已发布快照`;
 
   const canInteractNow = board.canInteract && !isHistoricalReadOnly;
 
@@ -629,11 +578,10 @@ export function App() {
         boards={boards}
         currentBoard={board}
         activeRef={activeRef}
-        isReviewMode={isReviewMode}
+        members={members}
         onSelectBoard={(id) => void handleSelectBoard(id)}
         onSelectRef={(ref) => void handleSelectRef(ref)}
         onJumpTo={handleJumpTo}
-        onOpenShare={() => setShareOpen(true)}
         onOpenPublish={() => setPublishOpen(true)}
       />
 
@@ -652,130 +600,125 @@ export function App() {
               >
                 返回 v{board.currentRevision}
               </button>
-              {board.role === 'owner' && (
-                <button
-                  type="button"
-                  className="btn-neutral"
-                  disabled={rollingBack}
-                  onClick={() => void handleRollbackToDraft()}
-                >
-                  {rollingBack ? '回滚中…' : '回滚到草稿'}
-                </button>
-              )}
+              <button
+                type="button"
+                className="btn-neutral"
+                disabled={rollingBack}
+                onClick={() => void handleRollbackToDraft()}
+              >
+                {rollingBack ? '回滚中…' : '回滚到草稿'}
+              </button>
             </div>
           </div>
         )}
 
         <BentoDock
+          key={`${board.id}-${activeRef}-${board.revision}`}
           board={board}
-          modeNote={modeNote}
+          actor={session?.actor}
           canInteract={canInteractNow}
           onJumpTo={handleJumpTo}
           onToggleActionStatus={handleToggleActionStatus}
         />
 
-        <div className="card-grid">
-          {board.document.cards.map((card, idx) => {
-            const cardIndex = idx + 1;
-            const count = countCardComments(card, board);
-            const active = drawerCardId === card.id;
-            const toggleDrawer = (id: string) =>
-              setDrawerCardId((prev) => (prev === id ? null : id));
+        <UnderstandingContext.Provider value={{
+          actorId: session?.actor.id,
+          states: board.understandings,
+          onChange: session && !isHistoricalReadOnly ? handleUnderstanding : undefined,
+        }}>
+          <div className="card-grid">
+            {board.document.cards.map((card, idx) => {
+              const cardIndex = idx + 1;
+              const count = countCardComments(card, board);
+              const active = drawerCardId === card.id;
+              const toggleDrawer = (id: string) =>
+                setDrawerCardId((prev) => (prev === id ? null : id));
 
-            switch (card.type) {
-              case 'action':
-                return (
-                  <ActionCard
-                    key={card.id}
-                    card={card}
-                    cardIndex={cardIndex}
-                    actionStates={board.actionStates}
-                    commentCount={count}
-                    isDrawerActive={active}
-                    canInteract={canInteractNow}
-                    agreementLabels={agreementLabels}
-                    onJumpTo={handleJumpTo}
-                    onToggleDrawer={toggleDrawer}
-                    onToggleActionStatus={handleToggleActionStatus}
-                  />
-                );
-              case 'agreement':
-                return (
-                  <AgreementCard
-                    key={card.id}
-                    card={card}
-                    cardIndex={cardIndex}
-                    revision={board.revision || board.currentRevision}
-                    actorLabel={session?.actor.label}
-                    receipts={board.receipts}
-                    commentCount={count}
-                    isDrawerActive={active}
-                    canInteract={canInteractNow}
-                    requestedClauseId={requestedClauseId}
-                    crossRefsByClauseId={crossRefsByClauseId}
-                    onClearRequestedClause={() => setRequestedClauseId(null)}
-                    onJumpTo={handleJumpTo}
-                    onToggleDrawer={toggleDrawer}
-                    onSubmitReceipt={handleSubmitAgreementReceipt}
-                  />
-                );
-              case 'deliverable':
-                return (
-                  <DeliverableCard
-                    key={card.id}
-                    card={card}
-                    cardIndex={cardIndex}
-                    attachments={board.attachments ?? []}
-                    commentCount={count}
-                    isDrawerActive={active}
-                    canUpload={
-                      (board.role === 'owner' || board.role === 'editor') &&
-                      canInteractNow
-                    }
-                    agreementLabels={agreementLabels}
-                    onJumpTo={handleJumpTo}
-                    onToggleDrawer={toggleDrawer}
-                    onUploadAttachment={handleUploadAttachment}
-                    onPreviewImage={setLightboxItem}
-                    onDownloadAttachment={(item) => void handleDownloadAttachment(item)}
-                  />
-                );
-              case 'verification':
-                return (
-                  <VerificationCard
-                    key={card.id}
-                    card={card}
-                    cardIndex={cardIndex}
-                    verifications={board.verifications}
-                    attachments={board.attachments ?? []}
-                    commentCount={count}
-                    isDrawerActive={active}
-                    canInteract={canInteractNow}
-                    onToggleDrawer={toggleDrawer}
-                    onSubmitVerification={handleSubmitVerification}
-                    onUploadAttachment={handleUploadAttachment}
-                    onPreviewImage={setLightboxItem}
-                    onDownloadAttachment={(item) => void handleDownloadAttachment(item)}
-                  />
-                );
-            }
-          })}
-        </div>
+              switch (card.type) {
+                case 'action':
+                  return (
+                    <ActionCard
+                      key={card.id}
+                      card={card}
+                      cardIndex={cardIndex}
+                      actionStates={board.actionStates}
+                      commentCount={count}
+                      isDrawerActive={active}
+                      canInteract={canInteractNow}
+                      agreementLabels={agreementLabels}
+                      onJumpTo={handleJumpTo}
+                      onToggleDrawer={toggleDrawer}
+                      onToggleActionStatus={handleToggleActionStatus}
+                    />
+                  );
+                case 'agreement':
+                  return (
+                    <AgreementCard
+                      key={card.id}
+                      card={card}
+                      cardIndex={cardIndex}
+                      revision={board.revision || board.currentRevision}
+                      legacySignerIds={board.legacySignerIds}
+                      actorId={session?.actor.id}
+                      actorLabel={session?.actor.label}
+                      receipts={board.receipts}
+                      commentCount={count}
+                      isDrawerActive={active}
+                      canInteract={canInteractNow}
+                      requestedClauseId={requestedClauseId}
+                      crossRefsByClauseId={crossRefsByClauseId}
+                      onClearRequestedClause={() => setRequestedClauseId(null)}
+                      onJumpTo={handleJumpTo}
+                      onToggleDrawer={toggleDrawer}
+                      onSubmitReceipt={handleSubmitAgreementReceipt}
+                    />
+                  );
+                case 'deliverable':
+                  return (
+                    <DeliverableCard
+                      key={card.id}
+                      card={card}
+                      cardIndex={cardIndex}
+                      attachments={board.attachments ?? []}
+                      commentCount={count}
+                      isDrawerActive={active}
+                      canUpload={canInteractNow}
+                      agreementLabels={agreementLabels}
+                      onJumpTo={handleJumpTo}
+                      onToggleDrawer={toggleDrawer}
+                      onUploadAttachment={handleUploadAttachment}
+                      onPreviewImage={setLightboxItem}
+                      onDownloadAttachment={(item) => void handleDownloadAttachment(item)}
+                    />
+                  );
+                case 'verification':
+                  return (
+                    <VerificationCard
+                      key={card.id}
+                      card={card}
+                      cardIndex={cardIndex}
+                      verifications={board.verifications}
+                      attachments={board.attachments ?? []}
+                      commentCount={count}
+                      isDrawerActive={active}
+                      canInteract={canInteractNow}
+                      onToggleDrawer={toggleDrawer}
+                      onSubmitVerification={handleSubmitVerification}
+                      onUploadAttachment={handleUploadAttachment}
+                      onPreviewImage={setLightboxItem}
+                      onDownloadAttachment={(item) => void handleDownloadAttachment(item)}
+                    />
+                  );
+              }
+            })}
+          </div>
+        </UnderstandingContext.Provider>
 
         <footer className="canvas-footer">
           <span>Artifact Board · {board.project}</span>
           <span className="canvas-footer-right num">
             {demo ? 'Demo Mock · ' : ''}
-            {session ? `${session.actor.label} (${board.role})` : board.role}
-            {session && !isReviewMode && session.actor.id.startsWith('google:') && (
-              <button
-                type="button"
-                className="footer-logout-btn"
-                onClick={() => void handleLogout()}
-              >
-                退出
-              </button>
-            )}
+            {session?.actor.label}
           </span>
         </footer>
       </main>
@@ -806,15 +749,6 @@ export function App() {
           cardCount={board.document.cards.length}
           onClose={() => setPublishOpen(false)}
           onConfirm={handlePublish}
-        />
-      )}
-
-      {shareOpen && (
-        <ShareModal
-          boardId={board.id}
-          boardTitle={board.document.title}
-          onClose={() => setShareOpen(false)}
-          onToast={showToast}
         />
       )}
 

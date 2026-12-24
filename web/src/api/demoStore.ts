@@ -1,3 +1,4 @@
+import { canSignClause, evaluateClauseStatus } from '../types/board';
 import type {
   ActionCardData,
   ActionStatus,
@@ -7,14 +8,13 @@ import type {
   BoardDocument,
   BoardRef,
   BoardSummary,
+  CardUnderstandingState,
   CommentItem,
-  CreatedShare,
   PingResponse,
   Pulse,
   Receipt,
   ReceiptAction,
   SessionInfo,
-  ShareItem,
   VerificationCardData,
   VerificationStatus,
 } from '../types/board';
@@ -49,7 +49,6 @@ interface DemoBoardRecord {
   receipts: Record<string, Receipt[]>;
   comments: CommentItem[];
   attachments: BoardAttachment[];
-  shares: ShareItem[];
   createdAt: string;
   updatedAt: string;
 }
@@ -259,17 +258,11 @@ function computePulse(
       for (const clause of card.clauses ?? []) {
         agreementSummary.total += 1;
         const list = receipts[clause.id] ?? [];
-        const latest = list[0];
-        if (latest?.stale) staleReceiptCount += 1;
-        if (!latest || latest.stale) {
-          agreementSummary.pending += 1;
-        } else if (latest.action === 'approved' || latest.action === 'accepted' || latest.action === 'waived') {
-          agreementSummary.approved += 1;
-        } else if (latest.action === 'changes_requested') {
-          agreementSummary.changesRequested += 1;
-        } else {
-          agreementSummary.pending += 1;
-        }
+        const result = evaluateClauseStatus(clause, list);
+        staleReceiptCount += result.staleReceipts.length;
+        if (result.state === 'approved') agreementSummary.approved++;
+        else if (result.state === 'changes_requested') agreementSummary.changesRequested++;
+        else agreementSummary.pending++;
       }
     }
   }
@@ -284,7 +277,10 @@ function computePulse(
   if (verificationSummary.untested > 0) blockers.push(`${verificationSummary.untested} 项待核验`);
   if (actionSummary.blocked > 0) blockers.push(`${actionSummary.blocked} 项行动阻塞`);
 
-  const canSignOff = blockers.length === 0 && staleReceiptCount === 0;
+  if (actionSummary.todo + actionSummary.inProgress > 0) blockers.push('仍有未完成行动');
+  if (openCommentCount) blockers.push('仍有未解决批注');
+  if (staleReceiptCount) blockers.push('仍有过期回执');
+  const canSignOff = blockers.length === 0;
   const headline = canSignOff
     ? '满足签收基线 · 全部约定与核验已对齐'
     : `暂不能签收 · ${blockers.slice(0, 2).join(' · ')}`;
@@ -329,6 +325,7 @@ const Q2_DOC_V2: BoardDocument = {
           id: 'act_arch',
           title: '架构评审与契约冻结',
           owner: '技术负责人',
+          ownerId: 'actor-tech',
           period: 'W1–W2',
           start: 1,
           end: 2,
@@ -390,6 +387,7 @@ const Q2_DOC_V2: BoardDocument = {
           requiredEvidence: 'Schema 规划说明与全量表行数核验记录',
           proposed: null,
           requiredApprovers: ['甲方评审'],
+          requiredApproverIds: ['actor-reviewer'],
         },
         {
           id: 'cl_window',
@@ -401,6 +399,7 @@ const Q2_DOC_V2: BoardDocument = {
             rationale: '降低低峰流量样本不足导致的误判风险',
           },
           requiredApprovers: ['技术负责人', '验收负责人'],
+          requiredApproverIds: ['actor-tech', 'actor-acceptance'],
         },
       ],
     },
@@ -564,6 +563,7 @@ const BILLING_DOC_V1: BoardDocument = {
           id: 'bil_read',
           title: '读链路 10% 灰度切流',
           owner: '技术负责人',
+          ownerId: 'actor-tech',
           period: 'W5–W6',
           start: 5,
           end: 6,
@@ -665,7 +665,7 @@ class DemoStore {
         project: 'default',
         currentRevision: 2,
         draftVersion: 3,
-        hasUnpublishedChanges: true,
+        hasUnpublishedChanges: false,
         lastEventId: 12,
         draftDoc: clone(Q2_DOC_V2),
         snapshots: {
@@ -848,16 +848,6 @@ class DemoStore {
             createdAt: '2026-12-22T16:30:00Z',
           },
         ],
-        shares: [
-          {
-            id: 'share-1',
-            boardId: 'board-q2-core',
-            recipient: '甲方评审',
-            role: 'reviewer',
-            createdAt: '2026-12-21T10:00:00Z',
-            url: `${window.location.origin}/review#demo-reviewer-token`,
-          },
-        ],
         createdAt: '2026-12-18T10:00:00Z',
         updatedAt: '2026-12-22T18:10:00Z',
       },
@@ -922,7 +912,6 @@ class DemoStore {
             createdAt: '2026-12-22T13:15:00Z',
           },
         ],
-        shares: [],
         createdAt: '2026-12-21T09:30:00Z',
         updatedAt: '2026-12-22T13:20:00Z',
       },
@@ -938,9 +927,9 @@ class DemoStore {
   getSession(): SessionInfo {
     return {
       actor: {
-        id: 'demo-owner',
+        id: 'actor-tech',
         label: '技术负责人',
-        role: 'owner',
+        email: 'tech@demo.invalid',
       },
     };
   }
@@ -964,6 +953,15 @@ class DemoStore {
         updatedAt: b.updatedAt,
       };
     });
+  }
+
+  private understood = new Map<string, CardUnderstandingState>();
+
+  markUnderstanding(id: string, cardId: string, key: string, understood: boolean) {
+    const { id: actorId, label } = this.getSession().actor;
+    const state = { key, people: understood ? [{ actorId, label, createdAt: nowIso() }] : [] };
+    this.understood.set(JSON.stringify([id, cardId, key]), state);
+    return state;
   }
 
   getBoard(id: string, ref: BoardRef = 'draft'): BoardDetail {
@@ -992,6 +990,10 @@ class DemoStore {
       currentRevision: b.currentRevision,
       revisionId: isDraft ? null : (revMeta?.revisionId ?? null),
       document: doc,
+      understandings: Object.fromEntries(doc.cards.map(card => {
+        const key = JSON.stringify(card);
+        return [card.id, this.understood.get(JSON.stringify([id, card.id, key])) ?? { key, people: [] }];
+      })),
       pulse,
       actionStates: clone(b.actionStates),
       verifications: clone(b.verifications),
@@ -1008,8 +1010,9 @@ class DemoStore {
         actorLabel: '技术负责人',
         updatedAt: b.updatedAt,
       },
-      role: 'owner',
-      canInteract: !isHistorical,
+      createdBy: { id: 'actor-delivery', label: '交付负责人' },
+      recipients: [{ id: 'actor-tech', label: '技术负责人' }, { id: 'actor-acceptance', label: '验收负责人' }],
+      canInteract: !isHistorical && !isDraft,
       createdAt: b.createdAt,
       updatedAt: b.updatedAt,
     };
@@ -1070,6 +1073,9 @@ class DemoStore {
   ): BoardDetail {
     const b = this.find(id);
     const ts = nowIso();
+    const clause = b.draftDoc.cards.flatMap(card => card.type === 'agreement' ? card.clauses ?? [] : [])
+      .find(item => item.id === payload.targetId);
+    if (clause && !canSignClause(clause, this.getSession().actor.id)) throw new Error('只能提交本人的指定回执');
     if (payload.actionStatus) {
       b.actionStates[payload.targetId] = {
         status: payload.actionStatus,
@@ -1079,7 +1085,7 @@ class DemoStore {
     }
     const receipt: Receipt = {
       id: `rcpt-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
-      actorId: 'demo-owner',
+      actorId: 'actor-tech',
       actorLabel: '技术负责人',
       action: payload.action,
       note: payload.note?.trim() || undefined,
@@ -1088,7 +1094,7 @@ class DemoStore {
       stale: false,
       createdAt: ts,
     };
-    b.receipts[payload.targetId] = [receipt, ...(b.receipts[payload.targetId] ?? [])];
+    b.receipts[payload.targetId] = [receipt, ...(b.receipts[payload.targetId] ?? []).filter(r => r.actorId !== receipt.actorId)];
     b.lastEventId += 1;
     b.updatedAt = ts;
     return this.getBoard(id, activeRef);
@@ -1138,7 +1144,7 @@ class DemoStore {
       parentId: payload.parentId ?? null,
       revision: payload.revision || b.currentRevision,
       body: payload.body.trim(),
-      actorId: 'demo-owner',
+      actorId: 'actor-tech',
       actorLabel: '技术负责人',
       status: 'open',
       resolvedBy: null,
@@ -1165,7 +1171,7 @@ class DemoStore {
       contentType: file.type || 'application/octet-stream',
       sizeBytes: file.size,
       sha256: `demo-${attId}`,
-      actorId: 'demo-owner',
+      actorId: 'actor-tech',
       actorLabel: '技术负责人',
       createdAt: ts,
       url,
@@ -1208,45 +1214,7 @@ class DemoStore {
     return clone(target);
   }
 
-  listShares(id: string): ShareItem[] {
-    const b = this.find(id);
-    return clone(b.shares);
-  }
 
-  createShare(
-    id: string,
-    payload: { recipient: string; role: 'viewer' | 'reviewer' | 'editor' },
-  ): CreatedShare {
-    const b = this.find(id);
-    const token = Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
-    const shareId = `share-${Date.now()}`;
-    const url = `${window.location.origin}/review#${token}`;
-    const mcpUrl = `${window.location.origin}/mcp`;
-    b.shares.unshift({
-      id: shareId,
-      boardId: b.id,
-      recipient: payload.recipient.trim(),
-      role: payload.role,
-      createdAt: nowIso(),
-      url,
-      mcpUrl,
-    });
-    return {
-      id: shareId,
-      boardId: b.id,
-      recipient: payload.recipient.trim(),
-      role: payload.role,
-      url,
-      mcpUrl,
-      mcpToken: token,
-    };
-  }
-
-  revokeShare(id: string, shareId: string): { ok: true } {
-    const b = this.find(id);
-    b.shares = b.shares.filter((s) => s.id !== shareId);
-    return { ok: true };
-  }
 }
 
 export const demoStore = new DemoStore();

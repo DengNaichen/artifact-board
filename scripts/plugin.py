@@ -29,7 +29,7 @@ def build():
     print(archive)
 
 
-def install(package, clients, url, preview):
+def install(package, clients, url, preview, token_auth=False):
     remote = url != LOCAL
     u = urlsplit(url)
     if remote and (u.scheme != "https" or not u.hostname or u.username is not None
@@ -98,7 +98,7 @@ def install(package, clients, url, preview):
         if add(settings.setdefault("plugins", {}), plugin, {"enabled": True}, cfg):
             additions.append(f'[plugins."{plugin}"]\nenabled = true')
         server = {"url": url}
-        if remote:
+        if remote and token_auth:
             server["bearer_token_env_var"] = "ARTIFACT_BOARD_TOKEN"
         if add(settings.setdefault("mcp_servers", {}), NAME, server, cfg):
             additions.append(f"[mcp_servers.{NAME}]\n" + "\n".join(
@@ -117,7 +117,7 @@ def install(package, clients, url, preview):
                  f".{client}/skills/artifact-board/LICENSE", package.read(file))
         settings = config(cfg)
         server = {key: url}
-        if remote:
+        if remote and token_auth:
             server["headers"] = {"Authorization": "Bearer ${ARTIFACT_BOARD_TOKEN}"}
         if add(settings.setdefault("mcpServers", {}), NAME, server, cfg):
             write_json(cfg, settings)
@@ -139,10 +139,11 @@ def main():
     parser.add_argument("--clients", nargs="+", choices=["codex", "gemini", "kiro"],
                         default=["codex", "gemini", "kiro"])
     parser.add_argument("--url", default=LOCAL, help="Shared HTTPS MCP URL (default: local worker)")
+    parser.add_argument("--token-auth", action="store_true", help="Use ARTIFACT_BOARD_TOKEN instead of browser OAuth")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     with ZipFile(sys.argv[0]) as package:
-        install(package, args.clients, args.url, args.dry_run)
+        install(package, args.clients, args.url, args.dry_run, args.token_auth)
 
 
 if __name__ == "__main__":

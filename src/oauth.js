@@ -1,3 +1,4 @@
+import { allowed, memberFields, register } from './members.js';
 const SESSION_COOKIE = 'ab_session';
 const STATE_COOKIE = 'ab_oauth_state';
 const SESSION_TTL_SEC = 60 * 60 * 24 * 7; // 7 days
@@ -76,43 +77,13 @@ function serializeCookie(name, value, { maxAge, path = '/', secure = true } = {}
   return parts.join('; ');
 }
 
-function parseEmailList(raw) {
-  if (!raw || typeof raw !== 'string') return [];
-  return raw
-    .split(/[\s,;]+/)
-    .map(item => item.trim().toLowerCase())
-    .filter(Boolean);
-}
-
-function matchesAllowEntry(email, entry) {
-  if (entry.startsWith('@')) return email.endsWith(entry) && email.length > entry.length;
-  return email === entry;
-}
-
-export function roleForEmail(email, env) {
-  if (!email || typeof email !== 'string') return null;
-  const normalized = email.trim().toLowerCase();
-  const tiers = [
-    ['owner', env.ALLOWED_OWNER_EMAILS],
-    ['editor', env.ALLOWED_EDITOR_EMAILS],
-    ['reviewer', env.ALLOWED_REVIEWER_EMAILS],
-    ['viewer', env.ALLOWED_VIEWER_EMAILS],
-  ];
-  for (const [role, raw] of tiers) {
-    if (parseEmailList(raw).some(entry => matchesAllowEntry(normalized, entry))) {
-      return role;
-    }
-  }
-  return null;
-}
-
 export function isGoogleOAuthEnabled(env) {
   return Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.SESSION_SECRET);
 }
 
 function sanitizeNext(raw) {
   if (!raw || typeof raw !== 'string') return '/';
-  if (!raw.startsWith('/') || raw.startsWith('//')) return '/';
+  if (!raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) return '/';
   return raw;
 }
 
@@ -133,15 +104,10 @@ export async function actorFromSessionCookie(request, env) {
   const raw = cookies.get(SESSION_COOKIE);
   if (!raw) return null;
   const payload = await verifyPayload(raw, env.SESSION_SECRET);
-  if (!payload?.email) return null;
-  const role = roleForEmail(payload.email, env);
-  if (!role) return null;
-  return {
-    id: `google:${payload.email}`,
-    label: payload.name || payload.email,
-    role,
-    email: payload.email,
-  };
+  if (!payload?.sub || !payload.email) return null;
+  const member = await env.DB.prepare(`SELECT ${memberFields} FROM ap_members WHERE id=? AND email=?`)
+    .bind('google:' + payload.sub, payload.email).first();
+  return member && allowed(member, env, false) ? member : null;
 }
 
 export async function handleGoogleStart(request, env) {
@@ -228,20 +194,22 @@ export async function handleGoogleCallback(request, env) {
   }
   const user = await userRes.json();
   const email = typeof user.email === 'string' ? user.email.trim().toLowerCase() : '';
-  if (!email || !user.email_verified) {
+  if (!email || user.email_verified !== true || !user.sub) {
     return redirectWithCookies('/?auth_error=unverified_email', [clearState]);
   }
 
-  const role = roleForEmail(email, env);
-  if (!role) {
+  if (!allowed({ id: 'google:' + user.sub, email }, env, false)) {
     return redirectWithCookies(`/?auth_error=not_allowed&email=${encodeURIComponent(email)}`, [clearState]);
   }
 
+  await register(env.DB, {
+    id: 'google:' + user.sub, email,
+    label: typeof user.name === 'string' && user.name.trim() ? user.name.trim() : email,
+    picture: typeof user.picture === 'string' && user.picture.startsWith('https://') ? user.picture : null
+  });
   const sessionToken = await signPayload(
     {
-      sub: user.sub || email,
-      email,
-      name: typeof user.name === 'string' && user.name.trim() ? user.name.trim() : email,
+      sub: user.sub, email,
       exp: Date.now() + SESSION_TTL_SEC * 1000,
     },
     env.SESSION_SECRET,

@@ -1,19 +1,20 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { createMcpHandler } from 'agents/mcp/server';
 import { z } from 'zod';
-import { hasPermission, parseInput } from './domain.js';
+import { parseInput } from './domain.js';
 import {
-  supportedCatalog, listSchema, getSchema, saveDraftSchema, publishSchema, receiptSchema, verificationSchema, commentToolSchema
+  supportedCatalog, listSchema, getSchema, saveDraftSchema, receiptSchema, verificationSchema, commentToolSchema
 } from './schema.js';
 
 const tools = [
-  ['read', 'list_boards', 'List accessible boards, optionally filtered by project.', listSchema, 'list', true],
-  ['read', 'get_board', 'Read a published, historical or authorized draft board with its collaboration projections.', getSchema, 'get', true],
-  ['draft', 'save_draft', 'Create a board (owner only) or replace or patch an existing draft using its expected draft version.', saveDraftSchema, 'saveDraft'],
-  ['manage', 'publish', 'Publish the draft as the next immutable revision, optionally checking both version counters.', publishSchema, 'publish'],
-  ['collaborate', 'record_receipt', 'Record an attributed receipt on the current published revision, optionally updating an action item status.', receiptSchema, 'recordReceipt'],
-  ['collaborate', 'record_verification', 'Record observed verification results on the current published revision.', verificationSchema, 'recordVerification'],
-  ['collaborate', 'comment', 'Add a cross-version comment or resolve or reopen a root thread.', commentToolSchema, 'comment']
+  ['whoami', 'Current authenticated member. All actions automatically use this identity.', z.strictObject({}), 'whoami', true],
+  ['list_members', 'Workspace members. Use their IDs in recipientIds, ownerId and requiredApproverIds.', z.strictObject({}), 'listMembers', true],
+  ['list_boards', 'List accessible boards, optionally filtered by project.', listSchema, 'list', true],
+  ['get_board', 'Read a published, historical or draft board with its collaboration projections.', getSchema, 'get', true],
+  ['save_draft', 'Create a draft board or replace or patch an existing draft using its expected draft version. Publishing a revision happens in the web UI.', saveDraftSchema, 'saveDraft'],
+  ['record_receipt', 'Submit your own receipt on the current published revision. Use requiredApproverIds, or legacySignerIds for name-only clauses, to check your whoami ID. Never sign for another person.', receiptSchema, 'recordReceipt'],
+  ['record_verification', 'Record observed verification results on the current published revision.', verificationSchema, 'recordVerification'],
+  ['comment', 'Add a cross-version comment or resolve or reopen a root thread.', commentToolSchema, 'comment']
 ];
 
 export function createBoardMcp(service) {
@@ -24,8 +25,7 @@ export function createBoardMcp(service) {
       description: 'A2UI v1.0 Custom Catalog and Board document schema.'
     }, async uri => ({ contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(supportedCatalog) }] }));
 
-    for (const [permission, name, description, schema, method, readOnly = false] of tools) {
-      if (!hasPermission(service.actor, permission)) continue;
+    for (const [name, description, schema, method, readOnly = false] of tools) {
       server.registerTool(name, {
         description, inputSchema: schema, annotations: { readOnlyHint: readOnly },
         outputSchema: z.object({ result: z.unknown() })

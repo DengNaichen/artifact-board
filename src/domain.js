@@ -1,3 +1,4 @@
+import { understandingMap } from './understanding.js';
 import { actionsOf, attachmentTargetSchema, clausesOf, entriesOf, documentSchema, targetsOf } from './schema.js';
 import { buildSurface } from './surface.js';
 
@@ -15,27 +16,11 @@ export function parseInput(schema, input) {
   return result.data;
 }
 
-export const workspaceActor = { id: 'workspace', label: 'Workspace', role: 'owner' };
-export const permissions = {
-  viewer: ['read'],
-  reviewer: ['read', 'collaborate'],
-  editor: ['read', 'collaborate', 'draft'],
-  owner: ['read', 'collaborate', 'draft', 'manage']
-};
-export function hasPermission(actor, operation) {
-  return permissions[actor.role]?.includes(operation) ?? false;
-}
-function authorize(actor, id, operation = 'read') {
-  if (actor.role !== 'owner' && id !== null && id !== actor.boardId) throw new AppError('Board not found.', 404);
-  if (!hasPermission(actor, operation)) throw new AppError('Permission denied.', 403);
-}
-
 const now = () => new Date().toISOString();
 const uid = () => crypto.randomUUID();
 const encode = value => JSON.stringify(value);
 const decode = value => JSON.parse(value);
 const projectOf = document => document.project ?? 'default';
-const draftEventFilter = "type NOT IN ('draft_created','draft_updated','draft_restored') AND revision > 0";
 const currentGuard = 'EXISTS (SELECT 1 FROM ap_boards WHERE id=? AND current_revision=?)';
 const conflict = () => new AppError('Board or draft has changed. Refresh and retry.', 409);
 
@@ -43,16 +28,9 @@ async function sha256(bytes) {
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
-const hashToken = token => sha256(new TextEncoder().encode(token));
-export async function actorFromShare(db, token) {
-  if (!/^[a-f0-9]{64}$/.test(token)) return null;
-  const row = await db.prepare('SELECT id,board_id,recipient,role FROM ap_shares WHERE token_hash=? AND revoked_at IS NULL').bind(await hashToken(token)).first();
-  return row ? { id: `share:${row.id}`, label: row.recipient, role: row.role, boardId: row.board_id } : null;
-}
-
 function event(db, actor, id, revision, type, date, { targetId = null, detail = {}, guard = '1', args = [] } = {}) {
   return db.prepare(`INSERT INTO ap_events (board_id,revision,type,target_id,actor_id,actor_label,detail,created_at)
-    SELECT ?,?,?,?,?,?,?,? WHERE ${guard}`).bind(id, revision, type, targetId, actor.id, actor.label, encode(detail), date, ...args);
+    SELECT ?,?,?,?,?,?,?,? WHERE ${guard}`).bind(id, revision, type, targetId, actor.id, actor.label, encode({ ...detail, via: actor.viaMcp ? 'mcp' : 'http' }), date, ...args);
 }
 // D1 batch statements share SQLite changes(), so the event and timestamp only follow a successful mutation.
 function touch(db, id, date) {
@@ -68,7 +46,7 @@ function actionStateMap(rows, document) {
 
 function verificationMap(rows, document) {
   const stored = new Map(rows.map(row => [row.entry_id, {
-    observed: row.observed, status: row.status, evidenceRef: row.evidence_ref, actorLabel: row.actor_label, updatedAt: row.updated_at
+    actorId: row.actor_id, observed: row.observed, status: row.status, evidenceRef: row.evidence_ref, actorLabel: row.actor_label, updatedAt: row.updated_at
   }]));
   return Object.fromEntries(entriesOf(document).map(entry => [entry.id, stored.get(entry.id) ?? {
     observed: entry.observed ?? '', status: entry.status, evidenceRef: entry.evidenceRef ?? '', actorLabel: null, updatedAt: null
@@ -106,9 +84,9 @@ function computePulse(document, actionStates, verifications, receipts, commentCo
     agreementSummary.total++;
     const current = (receipts[clause.id] ?? []).filter(receipt => !receipt.stale);
     const approved = current.filter(receipt => ['approved', 'waived'].includes(receipt.action));
-    const required = clause.requiredApprovers ?? [];
+    const required = clause.requiredApproverIds ?? clause.requiredApprovers ?? [];
     if (current.some(receipt => receipt.action === 'changes_requested')) agreementSummary.changesRequested++;
-    else if (required.length ? required.every(label => approved.some(receipt => receipt.actorLabel === label)) : approved.length > 0) agreementSummary.approved++;
+    else if (required.length ? required.every(label => approved.some(receipt => (clause.requiredApproverIds ? receipt.actorId : receipt.actorLabel) === label)) : approved.length > 0) agreementSummary.approved++;
     else agreementSummary.pending++;
   }
   const openCommentCount = Object.values(commentCounts).reduce((sum, count) => sum + count, 0);
@@ -176,6 +154,7 @@ function patchDocument(document, operations) {
   for (const operation of operations) {
     if (operation.op === 'update_meta') {
       const { op, ...fields } = operation;
+      if (fields.owner !== undefined && fields.ownerId === undefined) delete document.ownerId;
       Object.assign(document, fields);
       continue;
     }
@@ -199,26 +178,73 @@ function patchDocument(document, operations) {
 }
 
 export class BoardService {
-  constructor(db, actor, origin, files) {
+  constructor(db, actor, listMembers, files, viaMcp) {
     this.db = db;
-    this.actor = actor;
-    this.origin = origin;
+    this.member = actor;
+    this.actor = { ...actor, viaMcp };
+    this.listMembers = listMembers;
     this.files = files;
   }
 
+  whoami() {
+    return this.member;
+  }
+
+  async bindMembers(document) {
+    const members = await this.listMembers();
+    const byId = new Map(members.map(member => [member.id, member]));
+    function matchingMembers(name) {
+      const verified = members.find(member => member.alias === name);
+      return verified ? [verified] : members.filter(member => member.label === name);
+    }
+    function display(id) {
+      const person = byId.get(id);
+      if (!person) throw new AppError('Unknown member ID. Check list_members.');
+      return members.some(other => other.id !== id && other.label === person.label)
+        ? person.label + ' (' + person.email + ')' : person.label;
+    }
+    if (document.recipientIds) {
+      document.recipientIds = [...new Set(document.recipientIds)];
+      for (const id of document.recipientIds) display(id);
+    }
+    for (const item of [document, ...actionsOf(document)]) {
+      if (!item.ownerId && item.owner) {
+        const matches = matchingMembers(item.owner);
+        if (matches.length === 1) item.ownerId = matches[0].id;
+      }
+      if (item.ownerId) item.owner = display(item.ownerId);
+    }
+    for (const clause of clausesOf(document)) {
+      for (const item of [clause, clause.proposed]) {
+        if (!item || typeof item !== 'object') continue;
+        if (!item.requiredApproverIds && item.requiredApprovers?.length) {
+          item.requiredApproverIds = item.requiredApprovers.map(label => {
+            const matches = matchingMembers(label);
+            if (matches.length !== 1) throw new AppError('Specify requiredApproverIds from list_members for unknown or ambiguous signers.');
+            return matches[0].id;
+          });
+        }
+        const ids = item.requiredApproverIds;
+        if (!ids) continue;
+        if (new Set(ids).size !== ids.length) throw new AppError('Duplicate approver ID.');
+        item.requiredApprovers = ids.map(display);
+      }
+    }
+    return parseInput(documentSchema, document);
+  }
+
   recordQuery(id) {
-    return this.db.prepare(`SELECT a.*,d.document AS draft_document,d.base_revision,d.draft_version,d.actor_label AS draft_actor_label,d.updated_at AS draft_updated_at,
+    return this.db.prepare(`SELECT a.*,d.document AS draft_document,d.base_revision,d.draft_version,d.actor_id AS draft_actor_id,d.actor_label AS draft_actor_label,d.updated_at AS draft_updated_at,
       r.document AS published_document FROM ap_boards a JOIN ap_drafts d ON d.board_id=a.id
       LEFT JOIN ap_revisions r ON r.board_id=a.id AND r.revision=a.current_revision WHERE a.id=?`).bind(id);
   }
 
   requireRecord(row) {
-    if (!row || (!row.current_revision && !hasPermission(this.actor, 'draft'))) throw new AppError('Board not found.', 404);
+    if (!row) throw new AppError('Board not found.', 404);
     return row;
   }
 
-  async record(id, operation = 'read') {
-    authorize(this.actor, id, operation);
+  async record(id) {
     return this.requireRecord(await this.recordQuery(id).first());
   }
 
@@ -235,7 +261,7 @@ export class BoardService {
   }
 
   async uploadAttachment(id, request) {
-    const board = await this.record(id, 'collaborate');
+    const board = await this.record(id);
     const { file, targetId } = await attachmentForm(request);
     const { db, actor, files } = this;
     if (!files && file.size > 750 * 1024) {
@@ -289,32 +315,29 @@ export class BoardService {
   }
 
   async list({ project } = {}) {
-    const { db, actor } = this;
-    const canDraft = hasPermission(actor, 'draft');
+    const { db } = this;
     const conditions = [], args = [];
-    if (actor.role !== 'owner') { conditions.push('a.id=?'); args.push(actor.boardId); }
-    if (!canDraft) conditions.push('a.current_revision>0');
     if (project !== undefined) { conditions.push('a.project=?'); args.push(project); }
     const { results } = await db.prepare(`SELECT a.*,d.document AS draft_document,d.draft_version,r.document AS published_document,
       (SELECT json_group_array(json_object('target_id',c.target_id,'parent_id',c.parent_id,'status',c.status)) FROM ap_comments c WHERE c.board_id=a.id AND c.parent_id IS NULL AND c.status='open') AS comments,
       (SELECT json_group_array(json_object('target_id',s.target_id,'status',s.status,'note',s.note,'updated_at',s.updated_at)) FROM ap_action_states s WHERE s.board_id=a.id AND s.revision=a.current_revision) AS states,
       (SELECT json_group_array(json_object('entry_id',v.entry_id,'status',v.status,'observed',v.observed,'evidence_ref',v.evidence_ref,'actor_label',v.actor_label,'updated_at',v.updated_at)) FROM ap_verifications v WHERE v.board_id=a.id AND v.revision=a.current_revision) AS observations,
-      (SELECT json_group_array(json_object('receipt_id',t.receipt_id,'target_id',t.target_id,'actor_id',t.actor_id,'actor_label',t.actor_label,'action',t.action,'note',t.note,'revision',t.revision,'action_status',t.action_status,'created_at',t.created_at) ORDER BY t.revision,t.id) FROM ap_receipts t WHERE t.board_id=a.id AND t.revision<=a.current_revision) AS attestations,
-      (SELECT created_at FROM ap_events e WHERE e.board_id=a.id AND ${draftEventFilter} ORDER BY id DESC LIMIT 1) AS published_updated_at
+      (SELECT json_group_array(json_object('receipt_id',t.receipt_id,'target_id',t.target_id,'actor_id',t.actor_id,'actor_label',t.actor_label,'action',t.action,'note',t.note,'revision',t.revision,'action_status',t.action_status,'created_at',t.created_at) ORDER BY t.revision,t.id) FROM ap_receipts t WHERE t.board_id=a.id AND t.revision<=a.current_revision) AS attestations
       FROM ap_boards a JOIN ap_drafts d ON d.board_id=a.id LEFT JOIN ap_revisions r ON r.board_id=a.id AND r.revision=a.current_revision
-      ${conditions.length ? 'WHERE ' + conditions.join(' AND ') : ''} ORDER BY ${canDraft ? 'a.updated_at' : 'published_updated_at'} DESC`).bind(...args).all();
+      ${conditions.length ? 'WHERE ' + conditions.join(' AND ') : ''} ORDER BY a.updated_at DESC`).bind(...args).all();
     return results.map(row => {
       const document = decode(row.published_document ?? row.draft_document);
       const { pulse } = projectCollaboration(document, row.current_revision, decode(row.states), decode(row.observations), decode(row.attestations), decode(row.comments));
-      return { id: row.id, project: row.project, title: document.title, summary: document.summary, owner: document.owner ?? '', dueDate: document.dueDate ?? '',
-        currentRevision: row.current_revision, hasDraft: canDraft, hasUnpublishedChanges: canDraft && row.draft_document !== row.published_document,
-        draftVersion: canDraft ? row.draft_version : null, cardCount: document.cards.length, pulse, updatedAt: canDraft ? row.updated_at : row.published_updated_at };
+      return { id: row.id, project: row.project, title: document.title, summary: document.summary, ownerId: document.ownerId, owner: document.owner ?? '', dueDate: document.dueDate ?? '',
+        currentRevision: row.current_revision, hasDraft: true, hasUnpublishedChanges: row.draft_document !== row.published_document,
+        draftVersion: row.draft_version, cardCount: document.cards.length, pulse, updatedAt: row.updated_at };
     });
   }
 
   async create({ document, publishImmediately, changelog }) {
-    authorize(this.actor, null, 'manage');
     const { db, actor } = this, id = uid(), date = now(), revision = publishImmediately ? 1 : 0;
+    if (!document.owner && !document.ownerId) document.ownerId = actor.id;
+    document = await this.bindMembers(document);
     const body = encode(document);
     const statements = [
       db.prepare('INSERT INTO ap_boards(id,project,current_revision,created_at,updated_at) VALUES (?,?,?,?,?)').bind(id, projectOf(document), revision, date, date),
@@ -330,12 +353,10 @@ export class BoardService {
   }
 
   async get({ boardId: id, ref = 'published', includeHistory = false }) {
-    const { db, actor } = this;
+    const { db } = this;
     const isDraft = ref === 'draft';
-    authorize(actor, id, isDraft ? 'draft' : 'read');
     const selected = 'COALESCE(?, (SELECT current_revision FROM ap_boards WHERE id=?))';
     const selectedArgs = [id, isDraft ? 0 : ref === 'published' ? null : ref, id];
-    const canDraft = hasPermission(actor, 'draft');
     const queries = [
       this.recordQuery(id),
       db.prepare(`SELECT * FROM ap_revisions WHERE board_id=? AND revision=${selected}`).bind(...selectedArgs),
@@ -344,29 +365,44 @@ export class BoardService {
       db.prepare(`SELECT * FROM ap_receipts WHERE board_id=? AND revision<=${selected} ORDER BY revision,id`).bind(...selectedArgs),
       db.prepare('SELECT * FROM ap_comments WHERE board_id=? ORDER BY created_at,id').bind(id),
       this.attachmentQuery(id),
-      db.prepare('SELECT revision,revision_id AS revisionId,changelog,actor_label AS actorLabel,created_at AS createdAt FROM ap_revisions WHERE board_id=? ORDER BY revision DESC').bind(id),
-      db.prepare(`SELECT created_at FROM ap_events WHERE board_id=? AND ${draftEventFilter} ORDER BY id DESC LIMIT 1`).bind(id)
+      db.prepare(`SELECT e.target_id,e.actor_id,e.actor_label,e.revision,e.type,e.created_at,
+        json_extract(e.detail,'$.key') AS content_key,m.picture
+        FROM ap_events e LEFT JOIN ap_members m ON m.id=e.actor_id
+        WHERE e.board_id=? AND e.type IN ('card_understood','card_understanding_removed') ORDER BY e.id`).bind(id),
+      db.prepare("SELECT actor_id AS id,actor_label AS label FROM ap_events WHERE board_id=? AND type='draft_created' ORDER BY id LIMIT 1").bind(id),
+      db.prepare('SELECT revision,revision_id AS revisionId,changelog,actor_id AS actorId,actor_label AS actorLabel,created_at AS createdAt FROM ap_revisions WHERE board_id=? ORDER BY revision DESC').bind(id)
     ];
-    if (includeHistory) queries.push(db.prepare(`SELECT * FROM ap_events WHERE board_id=? ${canDraft ? '' : 'AND ' + draftEventFilter} ORDER BY id DESC`).bind(id));
-    const [record, release, states, observations, attestations, comments, attachments, revisions, lastEvent, history] = await db.batch(queries);
+    if (includeHistory) queries.push(db.prepare(`SELECT * FROM ap_events WHERE board_id=? ORDER BY id DESC`).bind(id));
+    const [record, release, states, observations, attestations, comments, attachments, understandings, creation, revisions, history] = await db.batch(queries);
     const row = this.requireRecord(record.results[0]);
     const version = isDraft ? row.base_revision : ref === 'published' ? row.current_revision : ref;
     if (!isDraft && !version) throw new AppError('No published revision.', 404);
     const releaseRow = release.results[0];
     if (!isDraft && !releaseRow) throw new AppError('Revision not found.', 404);
     const document = decode(isDraft ? row.draft_document : releaseRow.document);
+    const legacyNames = new Set(clausesOf(document).flatMap(clause =>
+      clause.requiredApproverIds?.length ? [] : clause.requiredApprovers ?? []));
+    const members = legacyNames.size || document.recipientIds?.length ? await this.listMembers() : [];
+    const legacySignerIds = Object.fromEntries(members
+      .filter(member => member.alias && legacyNames.has(member.alias))
+      .map(member => [member.alias, member.id]));
+    const recipients = (document.recipientIds ?? []).map(id => ({
+      id, label: members.find(member => member.id === id)?.label ?? null
+    }));
     const board = {
+      legacySignerIds, createdBy: creation.results[0] ?? null, recipients,
       id, project: projectOf(document), ref: isDraft ? 'draft' : 'published', revision: version, currentRevision: row.current_revision,
       revisionId: isDraft ? null : releaseRow.revision_id, document,
       ...projectCollaboration(document, version, states.results, observations.results, attestations.results, comments.results),
       comments: comments.results.map(commentView), attachments: attachments.results.map(attachmentView), revisions: revisions.results,
       history: history ? history.results.map(event => ({ ...event, detail: decode(event.detail) })) : [],
-      role: actor.role, createdAt: row.created_at,
-      updatedAt: canDraft ? row.updated_at : lastEvent.results[0]?.created_at,
-      canInteract: !isDraft && version === row.current_revision && hasPermission(actor, 'collaborate')
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      canInteract: !isDraft && version === row.current_revision
     };
-    if (canDraft) board.draftMeta = { baseRevision: row.base_revision, draftVersion: row.draft_version,
-      hasUnpublishedChanges: row.draft_document !== row.published_document, actorLabel: row.draft_actor_label, updatedAt: row.draft_updated_at };
+    board.draftMeta = { baseRevision: row.base_revision, draftVersion: row.draft_version,
+      hasUnpublishedChanges: row.draft_document !== row.published_document, actorId: row.draft_actor_id, actorLabel: row.draft_actor_label, updatedAt: row.draft_updated_at };
+    board.understandings = await understandingMap(board, understandings.results);
     return { ...board, a2ui: buildSurface(board) };
   }
 
@@ -383,17 +419,20 @@ export class BoardService {
   }
 
   async saveDraft(input) {
-    return input.boardId === undefined ? this.create(input) : this.updateDraft(input);
+    return input.boardId === undefined
+      ? this.create({ document: input.document, publishImmediately: false, changelog: '' })
+      : this.updateDraft(input);
   }
 
   async updateDraft({ boardId: id, expectedDraftVersion, mode, document, operations }) {
-    const row = await this.record(id, 'draft');
+    const row = await this.record(id);
     if (row.draft_version !== expectedDraftVersion) throw conflict();
-    return this.writeDraft(row, mode === 'replace' ? document : patchDocument(decode(row.draft_document), operations), 'draft_updated');
+    const next = mode === 'replace' ? document : patchDocument(decode(row.draft_document), operations);
+    return this.writeDraft(row, await this.bindMembers(next), 'draft_updated');
   }
 
   async publish({ boardId: id, expectedDraftVersion, expectedRevision, changelog }) {
-    const row = await this.record(id, 'manage');
+    const row = await this.record(id);
     if ((expectedDraftVersion !== undefined && expectedDraftVersion !== row.draft_version) || (expectedRevision !== undefined && expectedRevision !== row.current_revision)) throw conflict();
     return this.release(row, decode(row.draft_document), changelog);
   }
@@ -425,23 +464,55 @@ export class BoardService {
   }
 
   async rollback({ boardId: id, targetRevision, mode, changelog }) {
-    const row = await this.record(id, 'manage');
+    const row = await this.record(id);
     const target = await this.db.prepare('SELECT document FROM ap_revisions WHERE board_id=? AND revision=?').bind(id, targetRevision).first();
     if (!target || targetRevision > row.current_revision) throw new AppError('Revision not found.', 404);
     const document = decode(target.document);
     return mode === 'publish' ? this.release(row, document, changelog, targetRevision) : this.writeDraft(row, document, 'draft_restored', { targetRevision, changelog });
   }
 
-  async current(id, revision, operation = 'collaborate') {
-    const row = await this.record(id, operation);
+  async current(id, revision) {
+    const row = await this.record(id);
     if (!row.current_revision) throw new AppError('No published revision.', 404);
     if (row.current_revision !== revision) throw conflict();
     return decode(row.published_document);
   }
 
+  async markUnderstanding({ boardId, cardId, key, revision, draftVersion, understood }) {
+    const { db, actor } = this;
+    const ref = draftVersion === undefined ? 'published' : 'draft';
+    const board = await this.get({ boardId, ref });
+    if (revision !== board.revision || (ref === 'draft' && draftVersion !== board.draftMeta.draftVersion)) throw conflict();
+    const state = board.understandings[cardId];
+    if (!state) throw new AppError('Card not found or empty.', 404);
+    if (state.key !== key) throw conflict();
+    if (state.people.some(person => person.actorId === actor.id) === understood) return state;
+
+    const guard = ref === 'draft'
+      ? 'EXISTS (SELECT 1 FROM ap_drafts WHERE board_id=? AND draft_version=?)' : currentGuard;
+    const type = understood ? 'card_understood' : 'card_understanding_removed';
+    const results = await db.batch([event(db, actor, boardId, revision, type, now(), {
+      targetId: cardId, detail: { key, draftVersion }, guard, args: [boardId, draftVersion ?? revision]
+    })]);
+    checkChanged(results);
+    const updated = (await this.get({ boardId, ref })).understandings[cardId];
+    if (updated?.key !== key) throw conflict();
+    return updated;
+  }
+
   async recordReceipt({ boardId: id, revision, targetId, action, note, actionStatus }) {
     const document = await this.current(id, revision);
     if (!targetsOf(document).has(targetId)) throw new AppError('Receipt target not found.', 404);
+    const clause = clausesOf(document).find(item => item.id === targetId);
+    if (clause) {
+      const ids = clause.requiredApproverIds;
+      const names = clause.requiredApprovers ?? [];
+      // Never derive signing rights from a Google display name or a client-supplied label.
+      const eligible = ids?.length
+        ? ids.includes(this.actor.id)
+        : !names.length || (this.actor.alias && names.includes(this.actor.alias));
+      if (!eligible) throw new AppError('Only designated members can submit a receipt for this clause.', 403);
+    }
     if (actionStatus !== undefined && !actionsOf(document).some(item => item.id === targetId)) throw new AppError('Action status requires an action item.');
     const { db, actor } = this, date = now(), receiptId = uid();
     const statements = [
@@ -465,11 +536,11 @@ export class BoardService {
     if (!entry) throw new AppError('Verification entry not found.', 404);
     const { db, actor } = this, date = now();
     const results = await db.batch([
-      db.prepare(`INSERT INTO ap_verifications(board_id,revision,entry_id,observed,status,evidence_ref,actor_label,updated_at)
-        SELECT ?,?,?,?,?,?,?,? WHERE ${currentGuard}
+      db.prepare(`INSERT INTO ap_verifications(board_id,revision,entry_id,observed,status,evidence_ref,actor_id,actor_label,updated_at)
+        SELECT ?,?,?,?,?,?,?,?,? WHERE ${currentGuard}
         ON CONFLICT(board_id,revision,entry_id) DO UPDATE SET observed=COALESCE(?,ap_verifications.observed),status=excluded.status,
-        evidence_ref=COALESCE(?,ap_verifications.evidence_ref),actor_label=excluded.actor_label,updated_at=excluded.updated_at`)
-        .bind(id, revision, entryId, observed ?? entry.observed ?? '', status, evidenceRef ?? entry.evidenceRef ?? '', actor.label, date, id, revision, observed ?? null, evidenceRef ?? null),
+        evidence_ref=COALESCE(?,ap_verifications.evidence_ref),actor_id=excluded.actor_id,actor_label=excluded.actor_label,updated_at=excluded.updated_at`)
+        .bind(id, revision, entryId, observed ?? entry.observed ?? '', status, evidenceRef ?? entry.evidenceRef ?? '', actor.id, actor.label, date, id, revision, observed ?? null, evidenceRef ?? null),
       event(db, actor, id, revision, 'verification_recorded', date, { targetId: entryId, detail: { status, observed, evidenceRef }, guard: 'changes()=1' }), touch(db, id, date)
     ]);
     checkChanged(results);
@@ -502,7 +573,7 @@ export class BoardService {
   }
 
   async resolveComment({ boardId: id, commentId, status }) {
-    const row = await this.record(id, 'collaborate');
+    const row = await this.record(id);
     const { db, actor } = this, date = now();
     const comment = await db.prepare('SELECT * FROM ap_comments WHERE board_id=? AND id=? AND parent_id IS NULL').bind(id, commentId).first();
     if (!comment) throw new AppError('Comment thread not found.', 404);
@@ -516,44 +587,14 @@ export class BoardService {
   }
 
   async ping({ boardId: id }) {
-    authorize(this.actor, id);
-    const canDraft = hasPermission(this.actor, 'draft');
     const [record, events] = await this.db.batch([
       this.db.prepare(`SELECT a.current_revision,a.updated_at,d.draft_version,(d.document IS NOT r.document) AS has_unpublished_changes
         FROM ap_boards a JOIN ap_drafts d ON d.board_id=a.id LEFT JOIN ap_revisions r ON r.board_id=a.id AND r.revision=a.current_revision WHERE a.id=?`).bind(id),
-      this.db.prepare(`SELECT id,created_at FROM ap_events WHERE board_id=? ${canDraft ? '' : 'AND ' + draftEventFilter} ORDER BY id DESC LIMIT 1`).bind(id)
+      this.db.prepare(`SELECT id,created_at FROM ap_events WHERE board_id=? ORDER BY id DESC LIMIT 1`).bind(id)
     ]);
     const row = this.requireRecord(record.results[0]), last = events.results[0];
-    return { currentRevision: row.current_revision, draftVersion: canDraft ? row.draft_version : null,
-      hasUnpublishedChanges: canDraft && Boolean(row.has_unpublished_changes),
-      lastEventId: last?.id ?? 0, updatedAt: canDraft ? row.updated_at : last?.created_at };
-  }
-
-  async share({ boardId: id, recipient, role }) {
-    const row = await this.record(id, 'manage');
-    const { db, actor } = this, date = now(), shareId = uid();
-    const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
-    const results = await db.batch([
-      db.prepare(`INSERT INTO ap_shares(id,board_id,token_hash,recipient,role,created_at) SELECT ?,?,?,?,?,? WHERE ${currentGuard}`).bind(shareId, id, await hashToken(token), recipient, role, date, id, row.current_revision),
-      event(db, actor, id, row.current_revision, 'shared', date, { detail: { shareId, recipient, role }, guard: 'changes()=1' }), touch(db, id, date)
-    ]);
-    checkChanged(results);
-    return { id: shareId, boardId: id, recipient, role, url: this.origin + '/review#' + token, mcpUrl: this.origin + '/mcp', mcpToken: token };
-  }
-
-  async listShares({ boardId: id }) {
-    await this.record(id, 'manage');
-    return (await this.db.prepare('SELECT id,board_id AS boardId,recipient,role,created_at AS createdAt,revoked_at AS revokedAt FROM ap_shares WHERE board_id=? ORDER BY created_at DESC').bind(id).all()).results;
-  }
-
-  async revoke({ boardId: id, shareId }) {
-    const row = await this.record(id, 'manage');
-    const { db, actor } = this, date = now();
-    const results = await db.batch([
-      db.prepare('UPDATE ap_shares SET revoked_at=? WHERE board_id=? AND id=? AND revoked_at IS NULL').bind(date, id, shareId),
-      event(db, actor, id, row.current_revision, 'share_revoked', date, { detail: { shareId }, guard: 'changes()=1' }), touch(db, id, date)
-    ]);
-    if (!results[0].meta.changes) throw new AppError('Active share not found.', 404);
-    return { ok: true };
+    return { currentRevision: row.current_revision, draftVersion: row.draft_version,
+      hasUnpublishedChanges: Boolean(row.has_unpublished_changes),
+      lastEventId: last?.id ?? 0, updatedAt: row.updated_at };
   }
 }

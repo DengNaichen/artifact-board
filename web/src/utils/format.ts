@@ -55,21 +55,6 @@ export function formatReceiptAction(action: ReceiptAction): string {
   }
 }
 
-export function formatRoleLabel(role: string): string {
-  switch (role) {
-    case 'owner':
-      return 'Owner';
-    case 'editor':
-      return 'Editor';
-    case 'reviewer':
-      return 'Reviewer';
-    case 'viewer':
-      return 'Viewer';
-    default:
-      return role;
-  }
-}
-
 export function formatFileSize(bytes?: number): string {
   if (!bytes || bytes <= 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;

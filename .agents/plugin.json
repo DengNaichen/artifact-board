@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "artifact-board",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Prepare, review and publish a versioned Artifact Board for a specific audience.",
   "license": "LicenseRef-MITNC-1.0",
   "repository": "https://github.com/DengNaichen/artifact-board",

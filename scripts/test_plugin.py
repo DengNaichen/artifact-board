@@ -46,16 +46,23 @@ class RepoPlugin(unittest.TestCase):
         self.assertIn(b"Already installed", subprocess.check_output(cmd, env=env))
         self.assertTrue(cfg.read_text().startswith("# Preserve"))
         self.assertEqual(tomllib.loads(cfg.read_text())["mcp_servers"]["artifact-board"],
-                         {"url": url, "bearer_token_env_var": "ARTIFACT_BOARD_TOKEN"})
+                         {"url": url})
         self.assertIn("another", json.loads(gemini.read_text())["mcpServers"])
         for file, key in [(gemini, "httpUrl"), (Path(".kiro/settings/mcp.json"), "url")]:
             server = json.loads(file.read_text())["mcpServers"]["artifact-board"]
             self.assertEqual(server[key], url)
-            self.assertEqual(server["headers"]["Authorization"], "Bearer ${ARTIFACT_BOARD_TOKEN}")
+            self.assertNotIn("headers", server)
         for folder in ["plugins/artifact-board", ".gemini", ".kiro"]:
             for name in ["artifact-board", "artifact-board-init"]:
                 file = f"skills/{name}/SKILL.md"
                 self.assertEqual((Path(folder) / file).read_bytes(), self.package.read(file))
+
+    def test_legacy_tokens(self):
+        install(self.package, ["codex", "gemini"], "https://board.example.org/mcp", False, token_auth=True)
+        config = tomllib.loads(Path(".codex/config.toml").read_text())
+        self.assertEqual(config["mcp_servers"]["artifact-board"]["bearer_token_env_var"], "ARTIFACT_BOARD_TOKEN")
+        client = json.loads(Path(".gemini/settings.json").read_text())["mcpServers"]["artifact-board"]
+        self.assertEqual(client["headers"]["Authorization"], "Bearer ${ARTIFACT_BOARD_TOKEN}")
 
     def test_conflicts_and_boundaries(self):
         for url in ["https://token@example.org/mcp", "http://public.example/mcp",

@@ -4,10 +4,10 @@
 
 ## 安装
 
-下载 [artifact-board-plugin-0.1.0.zip](https://github.com/DengNaichen/artifact-board/releases/download/plugin-v0.1.0/artifact-board-plugin-0.1.0.zip) 和同页的 SHA256SUMS。校验后保留 ZIP，不用解压。安装脚本只依赖 Python 3.11+ 标准库。以下命令从目标业务仓库根目录运行。
+在源码根目录运行 `python3 scripts/plugin.py` 后，将 dist 下的 ZIP 复制到本机 Downloads 目录。无需解压。安装脚本只依赖 Python 3.11+ 标准库。以下命令从目标业务仓库根目录运行。
 
 ```sh
-pkg="$HOME/Downloads/artifact-board-plugin-0.1.0.zip"
+pkg="$HOME/Downloads/artifact-board-plugin-0.2.0.zip"
 python3 "$pkg" --dry-run
 python3 "$pkg"
 git status --short
@@ -26,9 +26,9 @@ python3 "$pkg" --url https://board.example.org/mcp
 ## 在团队里使用
 
 1. 维护者核对安装器输出。确认服务地址允许出现在目标仓库中，检查现有配置是否包含私人密钥。仅提交允许共享的改动。
-2. 使用共享服务时，每个人向自己的客户端进程提供环境变量 `ARTIFACT_BOARD_TOKEN`。从终端启动时可在当前会话设置。图形客户端需要从启动环境获得它。确认地址可信后再传入，切勿把值写到版本库、对话或截图中。
+2. 默认安装只写入服务地址。Codex 用户在项目内执行 `codex mcp login artifact-board`，使用白名单内的 Google 账号登录并确认本机应用授权。其他客户端需支持 HTTP MCP、OAuth 动态注册和本机回调。旧客户端可在安装时加 `--token-auth`，通过个人环境变量 `ARTIFACT_BOARD_TOKEN` 提供凭证，不要提交凭证。
 3. 重新打开受信任的项目。让 Agent「用 Artifact Board 列出我能看到的看板，先不要修改」。确认连接到预期的实例。
-4. 可以说「初始化这个项目的沟通资料」，再说「给验收方准备一份延迟监测报告，先存草稿」。只有 owner 能新建看板和发布。跨组织评审可用单个 Board 的 reviewer 凭证，编辑现有草稿可用 editor 凭证。不要把工作区主令牌发给评审人。
+4. 可以说「初始化这个项目的沟通资料」，再说「给验收方准备一份延迟监测报告，先存草稿」。在「成员」中可查看已连接的应用并独立撤销。所有成员都能操作全部看板，Agent 通过 whoami 识别当前成员。
 
 | 客户端 | 项目中的入口 | 检查方法 |
 | --- | --- | --- |
@@ -40,7 +40,7 @@ Codex 使用仓库 marketplace 和项目级启用设置。客户端可能在用�
 
 ## 数据边界
 
-- 插件只写目标仓库。每个客户端使用同一份协议，插件配置不包含实际令牌。远端操作仍受 MCP 服务的角色权限约束。
+- 插件只写目标仓库。每个客户端使用同一份协议，插件配置不包含实际令牌。远端操作自动记录当前成员身份。
 - 人物资料功能另需 Git、Python 和 PyYAML。由用户选择记住时，建档脚本在 `~/.config/artifact-board/projects/<路径摘要>/` 写入个人资料。三个客户端共享同一工作目录对应的资料。另一个克隆、工作树或移动后的路径会使用不同目录。脚本从业务仓库运行。旧版个人资料不会自动迁移。
 - 目录隔离用于减少误用，不是访问控制。客户端读取的材料可能进入模型上下文，公开前检查草稿。不要将私人评价、未经确认的推断或凭证放在看板中。
 

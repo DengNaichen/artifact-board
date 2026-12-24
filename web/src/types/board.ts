@@ -1,4 +1,11 @@
-export type Role = 'owner' | 'editor' | 'reviewer' | 'viewer';
+export interface Member {
+  alias?: string | null;
+  profileName?: string;
+  id: string;
+  label: string;
+  email: string;
+  picture?: string | null;
+}
 
 export type CardSpan = 'full' | 'half' | 'wide' | 'narrow';
 
@@ -17,6 +24,7 @@ export interface ActionItem {
   id: string;
   title: string;
   owner?: string;
+  ownerId?: string;
   period?: string;
   start?: number;
   end?: number;
@@ -45,6 +53,7 @@ export interface ClauseProposal {
   rationale?: string;
   reason?: string;
   requiredApprovers?: string[];
+  requiredApproverIds?: string[];
 }
 
 export interface AgreementClause {
@@ -54,6 +63,7 @@ export interface AgreementClause {
   requiredEvidence?: string;
   proposed?: ClauseProposal | string | null;
   requiredApprovers?: string[];
+  requiredApproverIds?: string[];
 }
 
 export interface AgreementCardData {
@@ -118,10 +128,12 @@ export type BoardCard =
   | VerificationCardData;
 
 export interface BoardDocument {
+  recipientIds?: string[];
   title: string;
   summary?: string;
   project?: string;
   owner?: string;
+  ownerId?: string;
   dueDate?: string;
   cards: BoardCard[];
 }
@@ -159,6 +171,7 @@ export interface BoardSummary {
   title: string;
   summary?: string;
   owner?: string;
+  ownerId?: string;
   dueDate?: string;
   currentRevision: number;
   hasDraft: boolean;
@@ -179,6 +192,7 @@ export interface VerificationState {
   observed?: string;
   status: VerificationStatus;
   evidenceRef?: string;
+  actorId?: string | null;
   actorLabel?: string;
   updatedAt?: string;
 }
@@ -229,6 +243,7 @@ export interface RevisionMeta {
   revision: number;
   revisionId: string;
   changelog?: string;
+  actorId?: string | null;
   actorLabel?: string;
   createdAt: string;
 }
@@ -237,11 +252,21 @@ export interface DraftMeta {
   baseRevision: number;
   draftVersion: number;
   hasUnpublishedChanges: boolean;
+  actorId?: string | null;
   actorLabel?: string;
   updatedAt: string;
 }
 
+export interface CardUnderstandingState {
+  key: string;
+  people: Array<{ actorId: string; label: string; picture?: string | null; createdAt: string }>;
+}
+
 export interface BoardDetail {
+  understandings?: Record<string, CardUnderstandingState>;
+  createdBy?: { id: string; label: string } | null;
+  recipients?: Array<{ id: string; label: string | null }>;
+  legacySignerIds?: Record<string, string>;
   id: string;
   project: string;
   ref: 'published' | 'draft' | string | number;
@@ -259,7 +284,6 @@ export interface BoardDetail {
   revisions: RevisionMeta[];
   history?: unknown[];
   draftMeta?: DraftMeta | null;
-  role: Role;
   canInteract: boolean;
   createdAt: string;
   updatedAt: string;
@@ -267,12 +291,7 @@ export interface BoardDetail {
 }
 
 export interface SessionInfo {
-  actor: {
-    id: string;
-    label: string;
-    role: Role;
-    boardId?: string;
-  };
+  actor: Member;
 }
 
 export interface PingResponse {
@@ -281,27 +300,6 @@ export interface PingResponse {
   hasUnpublishedChanges: boolean;
   lastEventId: string | number | null;
   updatedAt: string;
-}
-
-export interface ShareItem {
-  id: string;
-  boardId: string;
-  recipient: string;
-  role: 'viewer' | 'reviewer' | 'editor';
-  revokedAt?: string | null;
-  createdAt: string;
-  url?: string;
-  mcpUrl?: string;
-}
-
-export interface CreatedShare {
-  id: string;
-  boardId: string;
-  recipient: string;
-  role: 'viewer' | 'reviewer' | 'editor';
-  url: string;
-  mcpUrl: string;
-  mcpToken: string;
 }
 
 export type BoardRef = 'published' | 'draft' | number;
@@ -441,11 +439,24 @@ export interface EvaluatedClauseStatus {
   byActor: Record<string, Receipt>;
 }
 
+export function signerId(clause: AgreementClause, index: number, legacy?: Record<string, string>) {
+  if (clause.requiredApproverIds?.length) return clause.requiredApproverIds[index];
+  const name = clause.requiredApprovers?.[index];
+  return name && legacy && Object.hasOwn(legacy, name) ? legacy[name] : undefined;
+}
+
+export function canSignClause(clause: AgreementClause, actorId?: string, legacy?: Record<string, string>): boolean {
+  if (!actorId) return false;
+  if (clause.requiredApproverIds?.length) return clause.requiredApproverIds.includes(actorId);
+  return !clause.requiredApprovers?.length ||
+    clause.requiredApprovers.some((_, i) => signerId(clause, i, legacy) === actorId);
+}
+
 /**
  * Evaluates a clause's receipt state using the exact same rules as backend computePulse:
  * - Stale receipts do not count toward the current revision verdict.
  * - Any current `changes_requested` takes precedence.
- * - Only `approved` / `waived` satisfy a required approver slot (matched by actorLabel).
+ * - Only `approved` / `waived` satisfy a required approver slot (matched by member ID, or label on legacy snapshots).
  */
 export function evaluateClauseStatus(
   clause: AgreementClause,
@@ -453,14 +464,11 @@ export function evaluateClauseStatus(
 ): EvaluatedClauseStatus {
   const currentReceipts = allReceipts.filter((r) => !r.stale);
   const staleReceipts = allReceipts.filter((r) => r.stale);
-  const byActor: Record<string, Receipt> = {};
-  for (const r of currentReceipts) {
-    if (!byActor[r.actorLabel]) {
-      byActor[r.actorLabel] = r;
-    }
-  }
+  const byActor: Record<string, Receipt> = Object.create(null);
+  const key = (r: Receipt) => clause.requiredApproverIds ? r.actorId : r.actorLabel;
+  for (const r of currentReceipts) byActor[key(r)] ??= r;
 
-  const required = clause.requiredApprovers ?? [];
+  const required = clause.requiredApproverIds ?? clause.requiredApprovers ?? [];
   const hasChanges = currentReceipts.some((r) => r.action === 'changes_requested');
   const approvedCurrent = currentReceipts.filter(
     (r) => r.action === 'approved' || r.action === 'waived',
@@ -468,7 +476,7 @@ export function evaluateClauseStatus(
 
   if (required.length > 0) {
     const metCount = required.filter((label) =>
-      approvedCurrent.some((r) => r.actorLabel === label),
+      approvedCurrent.some((r) => key(r) === label),
     ).length;
     const state = hasChanges
       ? 'changes_requested'

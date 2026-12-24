@@ -8,17 +8,20 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 19510,
     proxy: {
+      '/auth': {
+        target: 'http://127.0.0.1:19486',
+      },
       '/api': {
         target: 'http://127.0.0.1:19486',
-        changeOrigin: true,
+        changeOrigin: false,
       },
       '/mcp': {
         target: 'http://127.0.0.1:19486',
-        changeOrigin: true,
+        changeOrigin: false,
       },
       '/a2ui': {
         target: 'http://127.0.0.1:19486',
-        changeOrigin: true,
+        changeOrigin: false,
       },
     },
   },

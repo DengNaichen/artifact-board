@@ -1,3 +1,4 @@
+import { CardUnderstanding } from './CardUnderstanding';
 import type { ReactNode } from 'react';
 import type { BoardCard, CardSpan } from '../types/board';
 
@@ -70,6 +71,7 @@ export function CardShell({
         </div>
       </div>
       <div className="card-body">{children}</div>
+      <CardUnderstanding cardId={cardId} />
     </section>
   );
 }

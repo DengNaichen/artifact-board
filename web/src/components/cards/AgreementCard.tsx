@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { AgreementCardData, AgreementClause, Receipt, ReceiptAction } from '../../types/board';
-import { evaluateClauseStatus, resolveCardSpan } from '../../types/board';
+import { canSignClause, evaluateClauseStatus, resolveCardSpan, signerId } from '../../types/board';
 import { formatReceiptAction } from '../../utils/format';
 import { CardShell } from '../CardShell';
 import { MarkdownContent } from '../MarkdownContent';
@@ -14,6 +14,8 @@ interface AgreementCardProps {
   card: AgreementCardData;
   cardIndex?: number;
   revision: number;
+  actorId?: string;
+  legacySignerIds?: Record<string, string>;
   actorLabel?: string;
   receipts: Record<string, Receipt[]>;
   commentCount: number;
@@ -66,6 +68,8 @@ export function AgreementCard({
   card,
   cardIndex,
   revision,
+  actorId,
+  legacySignerIds,
   actorLabel,
   receipts,
   commentCount,
@@ -89,14 +93,14 @@ export function AgreementCard({
   // Open inline form when requested from BentoDock
   useEffect(() => {
     if (!requestedClauseId || !canInteract) return;
-    if (clauses.some((c) => c.id === requestedClauseId)) {
+    if (clauses.some((c) => c.id === requestedClauseId && canSignClause(c, actorId, legacySignerIds))) {
       setEditingClauseId(requestedClauseId);
       setSelectedAction(null);
       setNote('');
       setSubmitError(null);
       onClearRequestedClause?.();
     }
-  }, [requestedClauseId, canInteract, clauses, onClearRequestedClause]);
+  }, [requestedClauseId, canInteract, actorId, legacySignerIds, clauses, onClearRequestedClause]);
 
   // Reset open form on revision switch so stale drafts never submit against a new revision
   useEffect(() => {
@@ -151,8 +155,10 @@ export function AgreementCard({
           const evaluated = evaluateClauseStatus(clause, allList);
           const isEditing = editingClauseId === clause.id;
           const required = clause.requiredApprovers ?? [];
+          const keys = clause.requiredApproverIds ?? required;
+          const canSign = canInteract && canSignClause(clause, actorId, legacySignerIds);
           const extraReceipts = evaluated.currentReceipts.filter(
-            (r) => !required.includes(r.actorLabel),
+            (r) => !keys.includes(clause.requiredApproverIds ? r.actorId : r.actorLabel),
           );
           const refs = crossRefsByClauseId?.[clause.id] ?? [];
 
@@ -173,9 +179,6 @@ export function AgreementCard({
                   ? `待确认 · ${evaluated.metCount}/${evaluated.requiredCount}`
                   : '待确认';
 
-          const actorNotInApprovers =
-            Boolean(actorLabel) && required.length > 0 && !required.includes(actorLabel!);
-
           const submitBtnText = submitting
             ? '提交中…'
             : selectedAction === 'approved'
@@ -187,7 +190,7 @@ export function AgreementCard({
                   : '选择结论后提交';
 
           const openOrToggle = () => {
-            if (!canInteract) return;
+            if (!canSign) return;
             if (isEditing) {
               setEditingClauseId(null);
               setSubmitError(null);
@@ -240,8 +243,10 @@ export function AgreementCard({
               <div className="abc-dock">
                 <div className="dock-row">
                   <div className="signer-chips">
-                    {required.map((name) => {
-                      const rec = evaluated.byActor[name];
+                    {required.map((name, index) => {
+                      const memberId = signerId(clause, index, legacySignerIds);
+                      const mine = Boolean(memberId && memberId === actorId);
+                      const rec = evaluated.byActor[keys[index]];
                       const act = rec?.action;
                       const stCls =
                         act === 'approved' || act === 'waived'
@@ -266,17 +271,17 @@ export function AgreementCard({
 
                       return (
                         <button
-                          key={name}
+                          key={keys[index]}
                           type="button"
-                          className={`signer-chip ${stCls}${isEditing ? ' is-open' : ''}`}
-                          disabled={!canInteract}
+                          className={`signer-chip ${stCls}${isEditing && mine ? ' is-open' : ''}`}
+                          disabled={!canSign || !mine}
                           title={rec?.note ? `${name}：${rec.note}` : undefined}
                           onClick={openOrToggle}
                         >
                           <span className={`b-dot ${dotCls}`} aria-hidden="true" />
                           <span>
-                            {name}
-                            {suffix}
+                            {name}{mine ? '（我）' : ''}
+                            {suffix || (!rec && !memberId ? ' · 待加入或绑定' : '')}
                           </span>
                         </button>
                       );
@@ -307,7 +312,7 @@ export function AgreementCard({
                     )}
                   </div>
 
-                  {canInteract && (
+                  {canSign && (
                     <button
                       type="button"
                       className="dock-action-btn"
@@ -315,7 +320,7 @@ export function AgreementCard({
                     >
                       {isEditing
                         ? '收起'
-                        : evaluated.currentReceipts.length > 0
+                        : evaluated.currentReceipts.some(r => r.actorId === actorId)
                           ? '更新回执'
                           : '填写回执'}
                     </button>
@@ -334,7 +339,7 @@ export function AgreementCard({
                   </div>
                 )}
 
-                {isEditing && canInteract && (
+                {isEditing && canSign && (
                   <div className="inline-sign-box">
                     <div className="isb-head">
                       <span>
@@ -351,12 +356,6 @@ export function AgreementCard({
                         取消
                       </button>
                     </div>
-
-                    {actorNotInApprovers && (
-                      <div className="isb-warn">
-                        当前身份（{actorLabel}）不在本条指定签署方（{required.join(' / ')}）中，提交后会记为附签记录。
-                      </div>
-                    )}
 
                     <div className="isb-choices" role="radiogroup" aria-label="回执结论">
                       {RECEIPT_CHOICES.map((opt) => (

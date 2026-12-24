@@ -55,7 +55,7 @@ export function PublishModal({
         </div>
 
         <p className="modal-desc num">
-          发布后当前 {cardCount} 张卡片内容将固化为只读版本 v{nextRevision}，外部评审链接默认访问该快照。
+          发布后当前 {cardCount} 张卡片内容将固化为只读版本 v{nextRevision}，所有成员都能查看并提交回执。
         </p>
 
         <form onSubmit={(e) => void handleSubmit(e)}>

@@ -179,7 +179,7 @@ export function VerificationCard({
 
               return (
                 <Fragment key={entry.id}>
-                  <tr>
+                  <tr id={entry.id}>
                     <td>{entry.subject}</td>
                     <td className="td-muted">{entry.expected}</td>
                     <td className={resolved.observed ? '' : 'td-muted'}>

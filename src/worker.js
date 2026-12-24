@@ -1,9 +1,11 @@
-import { BoardService, AppError, actorFromShare, workspaceActor, parseInput } from './domain.js';
+import { challenge, oauthMember, oauthRoute } from './mcp-oauth.js';
+import { fromToken, listMembers, localDemo, register, setToken } from './members.js';
+import { BoardService, AppError, parseInput } from './domain.js';
 import { createBoardMcp } from './mcp.js';
 import { actorFromSessionCookie, handleGoogleCallback, handleGoogleStart, handleLogout, isGoogleOAuthEnabled } from './oauth.js';
 import {
   supportedCatalog, createSchema, listSchema, getSchema, idSchema, updateDraftSchema, publishSchema, rollbackSchema,
-  receiptSchema, verificationSchema, commentSchema, resolveSchema, shareSchema, revokeSchema, attachmentListSchema, attachmentDownloadSchema
+  understandingSchema, receiptSchema, verificationSchema, commentSchema, resolveSchema, attachmentListSchema, attachmentDownloadSchema
 } from './schema.js';
 
 const loopback = hostname => ['localhost', '127.0.0.1', '[::1]'].includes(hostname);
@@ -25,7 +27,7 @@ function json(body, status = 200) {
 function headersFor(response, origin) {
   const headers = new Headers(response.headers);
   if (headers.get('cache-control') !== 'private, no-store') headers.set('cache-control', 'no-store');
-  headers.set('referrer-policy', 'no-referrer');
+  if (!headers.has('referrer-policy')) headers.set('referrer-policy', 'no-referrer');
   headers.set('x-content-type-options', 'nosniff');
   headers.append('vary', 'Origin');
   if (origin) {
@@ -36,24 +38,20 @@ function headersFor(response, origin) {
   }
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
-async function safeEqual(a, b) {
-  const [actual, expected] = await Promise.all([a, b].map(value => crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))));
-  return crypto.subtle.timingSafeEqual(actual, expected);
-}
-async function authenticate(request, env) {
-  const local = env.LOCAL_DEMO === 'true' && loopback(new URL(request.url).hostname);
-  const authorization = request.headers.get('authorization') ?? '';
-  const password = env.WORKSPACE_TOKEN;
-  if (authorization.startsWith('Bearer ')) {
-    const token = authorization.slice(7);
-    if ((password && await safeEqual(token, password)) || (local && token === 'local-demo-token')) return workspaceActor;
-    return actorFromShare(env.DB, token);
+async function authenticate(request, env, local) {
+  const auth = request.headers.get('authorization');
+  if (auth && !auth.startsWith('Bearer ')) return null;
+  const token = auth?.slice(7);
+  if (!auth) {
+    const actor = await actorFromSessionCookie(request, env);
+    if (actor) return actor;
   }
-  if (authorization) return null;
-  const sessionActor = await actorFromSessionCookie(request, env);
-  if (sessionActor) return sessionActor;
-  if (local) return workspaceActor;
-  return null;
+  if (local && (!auth || token === 'local-demo-token' || token === 'local-peer-token')) {
+    const peer = token === 'local-peer-token';
+    const name = peer ? 'peer' : 'local';
+    return register(env.DB, { id: 'demo:' + name, label: peer ? '演示同事' : '本地成员', email: name + '@demo.invalid', picture: null });
+  }
+  return token ? fromToken(env, token, local) : null;
 }
 
 async function payload(request, schema, boardId) {
@@ -76,8 +74,7 @@ function query(url, schema, boardId) {
 const writeRoutes = {
   draft: [updateDraftSchema, 'updateDraft'], publish: [publishSchema, 'publish'], rollback: [rollbackSchema, 'rollback'],
   receipts: [receiptSchema, 'recordReceipt'], verifications: [verificationSchema, 'recordVerification'],
-  comments: [commentSchema, 'addComment'], 'comments/resolve': [resolveSchema, 'resolveComment'],
-  shares: [shareSchema, 'share'], revoke: [revokeSchema, 'revoke']
+  comments: [commentSchema, 'addComment'], 'comments/resolve': [resolveSchema, 'resolveComment']
 };
 const inlineTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 function attachmentResponse({ attachment, body }) {
@@ -94,7 +91,8 @@ function attachmentResponse({ attachment, body }) {
 }
 async function routeApi(request, url, service) {
   const { method } = request, path = url.pathname;
-  if (method === 'GET' && path === '/api/session') return json({ actor: service.actor });
+  if (method === 'GET' && path === '/api/members') return json(await service.listMembers());
+  if (method === 'GET' && path === '/api/session') return json({ actor: service.whoami() });
   if (method === 'GET' && path === '/api/catalog') return json(supportedCatalog);
   if (path === '/api/boards') {
     if (method === 'GET') return json(await service.list(query(url, listSchema)));
@@ -108,10 +106,15 @@ async function routeApi(request, url, service) {
   if (method === 'GET') {
     if (!action) return json(await service.get(query(url, getSchema, boardId)));
     if (action === 'ping') return json(await service.ping(query(url, idSchema, boardId)));
-    if (action === 'shares') return json(await service.listShares(query(url, idSchema, boardId)));
     if (action === 'attachments') return json(await service.listAttachments(query(url, attachmentListSchema, boardId)));
     const download = action.match(/^attachments\/([^/]+)$/);
     if (download) return attachmentResponse(await service.downloadAttachment(parseInput(attachmentDownloadSchema, { boardId, attachmentId: download[1] })));
+  }
+  if (method === 'POST' && action === 'understanding') {
+    if (request.headers.has('authorization') || request.headers.get('origin') !== url.origin) {
+      throw new AppError('Use your browser session.', 403);
+    }
+    return json(await service.markUnderstanding(await payload(request, understandingSchema, boardId)));
   }
   if (method === 'POST' && action === 'attachments') return json(await service.uploadAttachment(boardId, request), 201);
   if ((method === 'POST' || (action === 'draft' && ['PUT', 'PATCH'].includes(method))) && Object.hasOwn(writeRoutes, action)) {
@@ -133,17 +136,29 @@ export default {
       if (request.method === 'GET' && path === '/auth/google/start') return handleGoogleStart(request, env);
       if (request.method === 'GET' && path === '/auth/google/callback') return handleGoogleCallback(request, env);
       if (request.method === 'POST' && path === '/auth/logout') return headersFor(handleLogout(request), origin);
+      if (path === '/authorize' || path.startsWith('/oauth/') || path.startsWith('/.well-known/oauth-') ||
+          path.startsWith('/api/me/connections')) {
+        const interactive = path === '/authorize' || path.startsWith('/api/me/connections');
+        const actor = interactive && !request.headers.has('authorization')
+          ? await authenticate(request, env, localDemo(env, url)) : null;
+        return headersFor(await oauthRoute(request, url, env, ctx, actor), origin);
+      }
       const wantsHtml = (request.headers.get('accept') ?? '').includes('text/html');
       if (request.method === 'GET' && env.ASSETS && path !== '/api' && !path.startsWith('/api/') && path !== '/mcp' && path !== '/a2ui' && !path.startsWith('/a2ui/') && !path.startsWith('/auth/') && (path !== '/' || wantsHtml)) {
-        if (path === '/review') url.pathname = '/';
         return headersFor(await env.ASSETS.fetch(new Request(url, request)), origin);
       }
       if (request.method === 'GET' && path === '/') return headersFor(json({ service: 'Artifact Board', status: 'ok', protocol: 'MCP Streamable HTTP', mcp: '/mcp', api: '/api/boards' }), origin);
       if (request.method === 'GET' && path === '/a2ui/v1_0/catalog.json') return headersFor(json(supportedCatalog), origin);
       if (path !== '/mcp' && !path.startsWith('/api/')) throw new AppError('Not found.', 404);
-      const actor = await authenticate(request, env);
-      if (!actor) throw new AppError('A valid workspace or share token is required.', 401);
-      const service = new BoardService(env.DB, actor, url.origin, env.FILES);
+      const local = localDemo(env, url);
+      const actor = await authenticate(request, env, local) ?? (path === '/mcp' && await oauthMember(request, env, url));
+      if (!actor && path === '/mcp') return headersFor(challenge(url), origin);
+      if (!actor) throw new AppError('Sign in with Google or use a personal token.', 401);
+      if (path === '/api/me/token' && ['POST', 'DELETE'].includes(request.method)) {
+        if (request.headers.has('authorization') || origin !== url.origin) throw new AppError('Use your browser session.', 403);
+        return headersFor(json(await setToken(env.DB, actor.id, request.method === 'POST')), origin);
+      }
+      const service = new BoardService(env.DB, actor, () => listMembers(env, local), env.FILES, path === '/mcp');
       const response = path === '/mcp' ? await createBoardMcp(service)(request, env, ctx) : await routeApi(request, url, service);
       return headersFor(response, origin);
     } catch (error) {

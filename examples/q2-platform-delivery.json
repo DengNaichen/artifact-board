@@ -28,7 +28,7 @@
       "subtitle": "现行范围",
       "markdown": "试点业务先行迁移，生产切换需完成回归和回滚演练。",
       "clauses": [
-        { "id": "cl_scope", "title": "迁移边界", "condition": "试点业务全部通过接入测试", "requiredEvidence": "试点清单", "proposed": null, "requiredApprovers": ["Workspace"] },
+        { "id": "cl_scope", "title": "迁移边界", "condition": "试点业务全部通过接入测试", "requiredEvidence": "试点清单", "proposed": null, "requiredApprovers": [] },
         { "id": "cl_recovery", "title": "恢复能力", "condition": "回滚耗时不超过 15 分钟", "requiredEvidence": "演练日志", "proposed": "回滚耗时不超过 10 分钟", "requiredApprovers": [] }
       ]
     },

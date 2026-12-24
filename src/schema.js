@@ -15,9 +15,9 @@ export const verificationStatus = z.enum(['untested', 'blocked', 'passed', 'fail
 const receiptAction = z.enum(['submitted', 'approved', 'changes_requested', 'waived', 'accepted']);
 const baseCard = { id: identifier, title: text, subtitle: optionalText, span: span.optional() };
 const card = (type, fields) => z.strictObject({ ...baseCard, type: z.literal(type), ...fields });
-const clauseFields = { title: text, condition: text, requiredEvidence: optionalText, requiredApprovers: z.array(text).optional() };
+const clauseFields = { title: text, condition: text, requiredEvidence: optionalText, requiredApprovers: z.array(text).optional(), requiredApproverIds: z.array(text).optional() };
 const proposal = z.union([z.string(), z.strictObject({
-  title: text.optional(), condition: text.optional(), reason: optionalText, requiredEvidence: optionalText, requiredApprovers: z.array(text).optional()
+  title: text.optional(), condition: text.optional(), reason: optionalText, requiredEvidence: optionalText, requiredApprovers: z.array(text).optional(), requiredApproverIds: z.array(text).optional()
 })]).nullable().optional();
 
 export const cardSchemas = {
@@ -29,7 +29,7 @@ export const cardSchemas = {
     defaultView: z.enum(['gantt', 'list']).optional(),
     timeScale: z.array(text).optional(), todayMarker: optionalText,
     items: z.array(z.strictObject({
-      id: identifier, title: text, owner: optionalText, period: optionalText,
+      id: identifier, title: text, owner: optionalText, ownerId: text.optional(), period: optionalText,
       start: z.number().int().positive().optional(), end: z.number().int().positive().optional(),
       dueDate: optionalText, dependsOn: ids.optional(), agreementRef: identifier.optional(), defaultStatus: actionStatus.optional()
     }))
@@ -54,7 +54,10 @@ export const entriesOf = document => document.cards.flatMap(card => card.type ==
 export const subItemsOf = card => card.items ?? card.clauses ?? card.artifacts ?? card.entries ?? [];
 export const targetsOf = document => new Set(['_board', ...document.cards.flatMap(card => [card.id, ...subItemsOf(card).map(item => item.id)])]);
 export const defaultSpan = { action: 'full', verification: 'full', agreement: 'wide', deliverable: 'narrow' };
-const metaFields = { title: text, summary: z.string(), project: project.optional(), owner: optionalText, dueDate: optionalText };
+const metaFields = {
+  title: text, summary: z.string(), project: project.optional(), owner: optionalText,
+  ownerId: text.optional(), recipientIds: z.array(text).optional(), dueDate: optionalText
+};
 export const documentSchema = z.strictObject({
   ...metaFields, cards: z.array(cardSchema)
 }).superRefine((document, ctx) => {
@@ -66,11 +69,12 @@ export const documentSchema = z.strictObject({
 const changelog = z.string().max(4000).default('');
 const note = z.string().max(4000).default('');
 export const createSchema = z.strictObject({ document: documentSchema, publishImmediately: z.boolean().default(false), changelog });
+export const createDraftSchema = z.strictObject({ document: documentSchema });
 export const listSchema = z.strictObject({ project: project.optional() });
 export const idSchema = z.strictObject({ boardId });
 export const getSchema = z.strictObject({ boardId, ref: z.union([z.enum(['published', 'draft']), revision]).optional(), includeHistory: z.boolean().optional() });
 const patchOperation = z.discriminatedUnion('op', [
-  z.strictObject({ op: z.literal('update_meta'), title: text.optional(), summary: optionalText, project: project.optional(), owner: optionalText, dueDate: optionalText }),
+  z.strictObject({ ...metaFields, op: z.literal('update_meta'), title: text.optional(), summary: optionalText }),
   z.strictObject({ op: z.literal('upsert_card'), card: cardSchema, afterId: identifier.optional() }),
   z.strictObject({ op: z.literal('remove_card'), cardId: identifier })
 ]);
@@ -78,13 +82,17 @@ export const updateDraftSchema = z.discriminatedUnion('mode', [
   z.strictObject({ boardId, expectedDraftVersion: draftVersion, mode: z.literal('replace'), document: documentSchema }),
   z.strictObject({ boardId, expectedDraftVersion: draftVersion, mode: z.literal('patch'), operations: z.array(patchOperation).min(1) })
 ]);
-export const saveDraftSchema = z.union([createSchema, updateDraftSchema]);
+export const saveDraftSchema = z.union([createDraftSchema, updateDraftSchema]);
 export const publishSchema = z.strictObject({ boardId, expectedDraftVersion: draftVersion.optional(), expectedRevision: z.number().int().nonnegative().optional(), changelog });
 export const rollbackSchema = z.strictObject({ boardId, targetRevision: revision, mode: z.enum(['to_draft', 'publish']), changelog });
 const targetId = z.union([identifier, z.literal('_board')]);
 export const attachmentTargetSchema = targetId.default('_board');
 export const attachmentListSchema = z.strictObject({ boardId, targetId: targetId.optional() });
 export const attachmentDownloadSchema = z.strictObject({ boardId, attachmentId: z.string().uuid() });
+export const understandingSchema = z.strictObject({
+  boardId, cardId: identifier, key: z.string().regex(/^[a-f0-9]{64}$/), understood: z.boolean(),
+  revision: z.number().int().nonnegative(), draftVersion: draftVersion.optional()
+});
 export const receiptSchema = z.strictObject({ boardId, revision, targetId, action: receiptAction, note, actionStatus: actionStatus.optional() });
 export const verificationSchema = z.strictObject({ boardId, revision, entryId: identifier, status: verificationStatus, observed: optionalText, evidenceRef: optionalText });
 export const commentSchema = z.strictObject({ boardId, revision, targetId, parentId: z.string().uuid().nullable().optional(), body: text.max(8000), attachmentIds: z.array(z.string().uuid()).max(10).optional() });
@@ -93,9 +101,6 @@ export const commentToolSchema = z.discriminatedUnion('op', [
   commentSchema.extend({ op: z.literal('add') }),
   z.strictObject({ boardId, commentId: z.string().uuid(), op: z.enum(['resolve', 'reopen']) })
 ]);
-export const shareSchema = z.strictObject({ boardId, recipient: text.max(120), role: z.enum(['viewer', 'reviewer', 'editor']) });
-export const revokeSchema = z.strictObject({ boardId, shareId: z.string().uuid() });
-
 export const componentNames = { agreement: 'Agreement', action: 'Action', deliverable: 'Deliverable', verification: 'Verification' };
 const bindingSchema = { type: 'object', properties: { '@path': { type: 'string' } }, required: ['@path'], additionalProperties: false };
 const components = Object.fromEntries(Object.entries(cardSchemas).map(([type, schema]) => {
