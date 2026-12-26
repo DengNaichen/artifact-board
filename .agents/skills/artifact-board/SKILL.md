@@ -26,7 +26,7 @@ description: 为指定读者准备或修改 Artifact Board 草稿。结合本地
 
 1. 优先选择本仓库配置的 artifact-board MCP 服务，核对目标实例，不要自动切换到全局同类服务，读取 artifact://catalog 和可用工具。工具不可用时提供可校验的本地草案并说明未保存。不要把配置存在当成连接成功。
 2. 优先遵循实际目录。目录支持 recipientIds 时，使用成员 ID 填写看板的预期读者。发起人由服务端记录。document.summary 说明内容和期望行动，无需重复列出已结构化的双方。未绑定的读者以公开称呼写入摘要。owner 仍是负责人。禁止自造 from、to、interaction 等未声明字段。标签不授予权限。
-3. 只选需要的卡片。约定放 agreement，任务放 action，材料和正文放 deliverable，实测放 verification。引用已有文件时核实可访问性，未提供的证据不能写成已验收。
+3. 只选需要的卡片。约定放 agreement，任务放 action，材料和正文放 deliverable，实测放 verification。引用已有文件时核实可访问性，未提供的证据不能写成已验收。写 action 卡片时，每条行动项都应有明确的时间节点与默认状态：多阶段排期优先填写 `timeScale`（以及适用的 `todayMarker`）和每项的 `start`、`end`、`dueDate`；单点截止任务至少填写标准 `YYYY-MM-DD` 格式的 `dueDate`，避免使用“近期”“尽快”等无法排期的模糊表述。
 4. 委托协调时区分主读者与下一位联系人。action.items[].ownerId 写协调人的成员 ID，title 写要向谁协调什么。需要时用 deliverable.markdown 单列「协调人 → 对接方」、建议口径、可直接转发的话和预期反馈。只放允许主读者看的内容。代拟不代表获准代发。
 5. 对齐后按用户授权调用 save_draft。新建传 {document}；修改先 get_board(ref:"draft")，用 expectedDraftVersion 和最小 patch 保留无关内容及稳定 ID。检查 isError，回读核对读者、内容、行动、敏感信息和卡片。出现冲突重新读取，不能覆盖他人修改。
 6. 保持看板正文面向人类读者精炼可读。如果还有高层目标之外、供后续接手 Agent 执行和对接用的精确信息（如代码/分支/commit 锚点、未写进人类版面的技术约束、已排除方案、复现或核验命令、交接说明），调用 save_agent_context 按 targetId 和短 key 记录；它从草稿阶段即可读写，不会干扰人类签收和「我理解了」标记。读取他人看板准备继续推进时，先查看 get_board 返回的 agentContext 索引，再按需调用 get_agent_context 拉取正文。

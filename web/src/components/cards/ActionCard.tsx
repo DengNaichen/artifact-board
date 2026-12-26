@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ActionCardData, ActionItem, ActionState, ActionStatus } from '../../types/board';
 import { ACTION_STATUS_OPTIONS, resolveCardSpan } from '../../types/board';
+import { deriveActionTimeline } from '../../utils/actionTimeline';
 import { formatActionStatus } from '../../utils/format';
 import { CardUnderstanding } from '../CardUnderstanding';
 
@@ -61,12 +62,7 @@ export function ActionCard({
   card, cardIndex, revision, actorId, actorAlias, actionStates,
   isDrawerActive, canInteract, onToggleActionStatus,
 }: ActionCardProps) {
-  const timeScale = card.timeScale ?? [];
-  const totalCols = timeScale.length;
-  const hasTimeline = useMemo(() => totalCols > 0 && card.items.some(
-    (it) => typeof it.start === 'number' && typeof it.end === 'number' && it.start >= 1 && it.end >= it.start && it.end <= totalCols,
-  ), [totalCols, card.items]);
-  const todayIdx = hasTimeline && card.todayMarker ? timeScale.indexOf(card.todayMarker) : -1;
+  const timeline = useMemo(() => deriveActionTimeline(card), [card]);
 
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -205,33 +201,30 @@ export function ActionCard({
           )}
         </header>
 
-        {hasTimeline && (
+        {timeline && (
           <div className="act-timeline">
             <div className="act-scale-row">
-              <span className="act-scale-spacer">排期节奏</span>
-              <div className="act-scale-cols num" style={{ gridTemplateColumns: `repeat(${totalCols}, 1fr)` }}>
-                {timeScale.map((col) => (
-                  <span key={col} className={`act-scale-col${col === card.todayMarker ? ' is-today' : ''}`}>{col}</span>
+              <span className="act-scale-spacer">{timeline.mode === 'stages' ? '推进阶段' : '排期节奏'}</span>
+              <div className="act-scale-cols num" style={{ gridTemplateColumns: `repeat(${timeline.ticks.length}, 1fr)` }}>
+                {timeline.ticks.map((tick, idx) => (
+                  <span key={`${tick.label}-${idx}`} className={`act-scale-col${tick.isToday ? ' is-today' : ''}`}>{tick.label}</span>
                 ))}
               </div>
             </div>
 
             <div className={`act-tracks${hoveredId ? ' has-hover' : ''}`}>
-              {todayIdx >= 0 && (
+              {timeline.todayPct !== null && (
                 <div
                   className="act-today-hairline"
                   aria-hidden="true"
-                  style={{ left: `calc(var(--act-track-label-w) + var(--act-track-gap) + (100% - var(--act-track-label-w) - var(--act-track-gap)) * ${(todayIdx + 0.5) / totalCols})` }}
+                  style={{ left: `calc(var(--act-track-label-w) + var(--act-track-gap) + (100% - var(--act-track-label-w) - var(--act-track-gap)) * ${timeline.todayPct / 100})` }}
                 />
               )}
               {card.items.map((item) => {
                 const status = getStatus(item);
-                const ok = typeof item.start === 'number' && typeof item.end === 'number' && item.start >= 1 && item.end >= item.start && item.end <= totalCols;
-                const s = ok ? item.start! : 1;
-                const e = ok ? item.end! : 1;
-                const leftPct = Math.max(0, Math.min(95, ((s - 1) / totalCols) * 100));
-                const widthPct = Math.max(4, Math.min(100 - leftPct, (Math.max(0.5, e - s + 1) / totalCols) * 100));
+                const entry = timeline.entries[item.id];
                 const linked = hoveredId === item.id || editingId === item.id;
+                const showActiveSpan = entry?.kind === 'milestone' && (status === 'in_progress' || status === 'blocked') && (entry.spanWidthPct ?? 0) > 1.2;
 
                 return (
                   <div
@@ -242,9 +235,22 @@ export function ActionCard({
                     onClick={canInteract ? (ev) => openItemPopover(item, triggerRefs.current[item.id] ?? ev.currentTarget) : undefined}
                   >
                     <span className="act-track-name" title={item.title}>{item.title}</span>
-                    {ok ? (
+                    {entry?.kind === 'bar' ? (
                       <div className="act-track-lane">
-                        <div className={`act-track-bar ${status}`} style={{ left: `${leftPct}%`, width: `${widthPct}%` }} />
+                        <div className={`act-track-bar ${status}`} style={{ left: `${entry.leftPct}%`, width: `${entry.widthPct}%` }} />
+                      </div>
+                    ) : entry?.kind === 'milestone' ? (
+                      <div className="act-track-lane">
+                        {showActiveSpan && (
+                          <div
+                            className={`act-track-span ${status}`}
+                            style={{ left: `${entry.spanLeftPct}%`, width: `${entry.spanWidthPct}%` }}
+                          />
+                        )}
+                        <span
+                          className={`act-track-dot ${status}`}
+                          style={{ left: `${entry.dotPct}%` }}
+                        />
                       </div>
                     ) : (
                       <span className="act-unscheduled">未排期</span>
