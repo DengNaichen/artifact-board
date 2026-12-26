@@ -37,8 +37,8 @@ export function Members({ me, onLogout }: { me: Member; onLogout: () => Promise<
 
   return (
     <>
-      <button type="button" className="btn-ghost member-trigger" onClick={open} title={me.label} aria-label="工作区成员">
-        <Avatar member={me} /><span className="hide-sm">成员</span>
+      <button type="button" className="pill-avatar-btn member-trigger" onClick={open} title={`${me.label} · 成员与连接`} aria-label="工作区成员">
+        <Avatar member={me} />
       </button>
       <dialog ref={dialog} className="modal member-dialog" aria-label="工作区成员" onClose={() => { setToken(null); setVisible(false); }}>
         <div className="modal-head">
