@@ -1,12 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ActionCardData, ActionItem, ActionState, ActionStatus } from '../../types/board';
 import { ACTION_STATUS_OPTIONS, resolveCardSpan } from '../../types/board';
 import { formatActionStatus } from '../../utils/format';
-import { CardShell } from '../CardShell';
+import { CardUnderstanding } from '../CardUnderstanding';
 
 interface ActionCardProps {
   card: ActionCardData;
   cardIndex?: number;
+  revision?: number;
+  actorId?: string;
+  actorAlias?: string | null;
   actionStates: Record<string, ActionState>;
   commentCount: number;
   isDrawerActive: boolean;
@@ -14,157 +17,360 @@ interface ActionCardProps {
   agreementLabels?: Record<string, string>;
   onJumpTo?: (targetId: string) => void;
   onToggleDrawer: (cardId: string) => void;
-  onToggleActionStatus: (itemId: string, nextStatus: ActionStatus) => Promise<void>;
+  onToggleActionStatus: (itemId: string, nextStatus: ActionStatus, note?: string) => Promise<void>;
 }
 
-const FILTER_OPTIONS: Array<{ key: 'all' | ActionStatus; label: string; dot?: string }> = [
-  { key: 'all', label: '全部' },
-  { key: 'in_progress', label: '进行中', dot: 'blue' },
-  { key: 'todo', label: '待开始', dot: 'idle' },
-  { key: 'blocked', label: '阻塞', dot: 'amber' },
-  { key: 'done', label: '已完成', dot: 'green' },
-];
+function StatusGlyph({ status, size = 16 }: { status: ActionStatus; size?: number }) {
+  if (status === 'done') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="6.5" fill="var(--widget-green-dot)" />
+        <path d="M5.2 8.2L7.1 10.1L10.9 6.1" stroke="#FFFFFF" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (status === 'in_progress') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="6" stroke="var(--widget-blue-dot)" strokeWidth="1.5" />
+        <path d="M8 4.2A3.8 3.8 0 0 1 8 11.8Z" fill="var(--widget-blue-dot)" />
+      </svg>
+    );
+  }
+  if (status === 'blocked') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="6.5" fill="var(--widget-amber-dot)" />
+        <path d="M8 4.9V8.6" stroke="#FFFFFF" strokeWidth="1.65" strokeLinecap="round" />
+        <circle cx="8" cy="11" r="0.95" fill="#FFFFFF" />
+      </svg>
+    );
+  }
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="8" cy="8" r="6" stroke="var(--widget-todo-dot)" strokeWidth="1.5" />
+    </svg>
+  );
+}
 
-const BAR_CLASS: Record<ActionStatus, string> = {
-  done: 'gantt-bar', in_progress: 'gantt-bar is-in-progress', blocked: 'gantt-bar is-blocked', todo: 'gantt-bar is-todo',
-};
+function initialOf(name: string): string {
+  return Array.from(name.trim())[0]?.toUpperCase() || '?';
+}
 
 export function ActionCard({
-  card, cardIndex, actionStates, commentCount, isDrawerActive, canInteract,
-  agreementLabels, onJumpTo, onToggleDrawer, onToggleActionStatus,
+  card, cardIndex, revision, actorId, actorAlias, actionStates,
+  isDrawerActive, canInteract, onToggleActionStatus,
 }: ActionCardProps) {
   const timeScale = card.timeScale ?? [];
   const totalCols = timeScale.length;
-  const hasGantt = useMemo(() => totalCols > 0 && card.items.some(
+  const hasTimeline = useMemo(() => totalCols > 0 && card.items.some(
     (it) => typeof it.start === 'number' && typeof it.end === 'number' && it.start >= 1 && it.end >= it.start && it.end <= totalCols,
   ), [totalCols, card.items]);
+  const todayIdx = hasTimeline && card.todayMarker ? timeScale.indexOf(card.todayMarker) : -1;
 
-  const [view, setView] = useState<'gantt' | 'list'>(hasGantt ? (card.defaultView ?? 'gantt') : 'list');
-  const [statusFilter, setStatusFilter] = useState<'all' | ActionStatus>('all');
-  const [pendingId, setPendingId] = useState<string | null>(null);
-  const [tip, setTip] = useState<{ title: string; meta: string; x: number; y: number } | null>(null);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [selectedStatus, setSelectedStatus] = useState<ActionStatus>('todo');
+  const [note, setNote] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [popPos, setPopPos] = useState<{ left: number; top: number } | null>(null);
 
-  const getStatus = (item: ActionItem): ActionStatus => actionStates[item.id]?.status ?? item.defaultStatus ?? 'todo';
-  const counts = useMemo(() => {
-    const c = { all: card.items.length, in_progress: 0, todo: 0, blocked: 0, done: 0 };
-    for (const it of card.items) c[getStatus(it)]++;
-    return c;
-  }, [card.items, actionStates]);
-  const visibleItems = statusFilter === 'all' ? card.items : card.items.filter((it) => getStatus(it) === statusFilter);
-  const todayIdx = card.todayMarker && totalCols ? timeScale.indexOf(card.todayMarker) : -1;
-  const effectiveView = hasGantt ? view : 'list';
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const anchorElRef = useRef<HTMLElement | null>(null);
+  const triggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
-  async function handleStatusChange(item: ActionItem, next: ActionStatus) {
-    if (!canInteract || pendingId || getStatus(item) === next) return;
-    setPendingId(item.id);
-    try { await onToggleActionStatus(item.id, next); } finally { setPendingId(null); }
+  const getStatus = useCallback((item: ActionItem): ActionStatus => actionStates[item.id]?.status ?? item.defaultStatus ?? 'todo', [actionStates]);
+  const getNote = useCallback((item: ActionItem): string => actionStates[item.id]?.note?.trim() ?? '', [actionStates]);
+
+  const doneCount = useMemo(
+    () => card.items.filter((it) => getStatus(it) === 'done').length,
+    [card.items, getStatus],
+  );
+
+  const closePopover = useCallback(() => {
+    setEditingId(null);
+    setNote('');
+    setSubmitError(null);
+    setPopPos(null);
+    anchorElRef.current = null;
+  }, []);
+
+  const openItemPopover = useCallback((item: ActionItem, anchor?: HTMLElement | null) => {
+    if (!canInteract) return;
+    if (editingId === item.id) {
+      closePopover();
+      return;
+    }
+    anchorElRef.current = anchor ?? triggerRefs.current[item.id] ?? null;
+    setEditingId(item.id);
+    setSelectedStatus(getStatus(item));
+    setNote(getNote(item));
+    setSubmitError(null);
+  }, [canInteract, closePopover, editingId, getNote, getStatus]);
+
+  const positionPopover = useCallback(() => {
+    if (!editingId) return;
+    const anchor = anchorElRef.current ?? triggerRefs.current[editingId];
+    const pop = popoverRef.current;
+    if (!anchor || !pop) return;
+    const rect = anchor.getBoundingClientRect();
+    const popRect = pop.getBoundingClientRect();
+    let left = rect.left;
+    if (left + popRect.width > window.innerWidth - 16) left = window.innerWidth - popRect.width - 16;
+    if (left < 16) left = 16;
+    let top = rect.bottom + 8;
+    if (top + popRect.height > window.innerHeight - 16) top = rect.top - popRect.height - 8;
+    if (top < 16) top = 16;
+    setPopPos({ left, top });
+  }, [editingId]);
+
+  useLayoutEffect(() => {
+    if (!editingId) return;
+    positionPopover();
+    window.addEventListener('resize', positionPopover);
+    window.addEventListener('scroll', positionPopover, true);
+    return () => {
+      window.removeEventListener('resize', positionPopover);
+      window.removeEventListener('scroll', positionPopover, true);
+    };
+  }, [editingId, positionPopover, submitError]);
+
+  useEffect(() => {
+    if (!editingId) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (popoverRef.current?.contains(target)) return;
+      if (anchorElRef.current?.contains(target)) return;
+      if (triggerRefs.current[editingId]?.contains(target)) return;
+      closePopover();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closePopover();
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [editingId, closePopover]);
+
+  useEffect(() => { closePopover(); }, [revision, card.id, closePopover]);
+
+  async function handleConfirm() {
+    if (!editingId || submitting) return;
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      await onToggleActionStatus(editingId, selectedStatus, note.trim());
+      closePopover();
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : '更新失败，请重试');
+    } finally {
+      setSubmitting(false);
+    }
   }
 
-  const viewToggle = hasGantt ? (
-    <div className="seg" role="group" aria-label="视图切换">
-      {([['list', '清单'], ['gantt', '甘特']] as const).map(([v, label]) => (
-        <button key={v} type="button" className={`seg-btn${effectiveView === v ? ' active' : ''}`}
-          data-action-view={v} aria-pressed={effectiveView === v} onClick={() => setView(v)}>{label}</button>
-      ))}
-    </div>
-  ) : undefined;
+  const editingItem = editingId ? card.items.find((it) => it.id === editingId) ?? null : null;
+  const span = resolveCardSpan(card);
 
   return (
-    <CardShell cardId={card.id} cardIndex={cardIndex} cardType="action" title={card.title}
-      subtitle={[card.subtitle, `${counts.done} / ${card.items.length} 完成`].filter(Boolean).join(' · ')}
-      span={resolveCardSpan(card)} commentCount={commentCount} isDrawerActive={isDrawerActive}
-      headerRightExtra={viewToggle} onToggleDrawer={onToggleDrawer}>
-      {effectiveView === 'gantt' ? (
-        <div className="gantt-wrap">
-          <div className="gantt-header">
-            <span className="gantt-col-label">阶段</span>
-            <div className="gantt-weeks" style={{ gridTemplateColumns: `repeat(${totalCols}, 1fr)` }}>
-              {timeScale.map((col) => <span key={col}>{col}</span>)}
-            </div>
-          </div>
-          <div className="gantt-body">
-            <div className="gantt-grid-lines" aria-hidden="true" style={{ gridTemplateColumns: `repeat(${totalCols}, 1fr)` }}>
-              {timeScale.map((col) => <span key={col} />)}
-            </div>
-            {todayIdx >= 0 && (
-              <div className="gantt-today" aria-hidden="true"
-                style={{ left: `calc(var(--gantt-label-w) + (100% - var(--gantt-label-w)) * ${(todayIdx + 0.5) / totalCols})` }}>
-                <span className="gantt-today-label">今日</span>
-              </div>
-            )}
-            {card.items.map((item) => {
-              const status = getStatus(item);
-              const ok = typeof item.start === 'number' && typeof item.end === 'number' && item.start >= 1 && item.end >= item.start && item.end <= totalCols;
-              const s = ok ? item.start! : 1, e = ok ? item.end! : 1;
-              const leftPct = Math.max(0, Math.min(95, ((s - 1) / totalCols) * 100));
-              const widthPct = Math.max(4, Math.min(100 - leftPct, (Math.max(0.5, e - s + 1) / totalCols) * 100));
-              const meta = [
-                item.period || (ok ? `${timeScale[Math.max(0, Math.floor(s) - 1)] ?? ''}–${timeScale[Math.min(totalCols - 1, Math.ceil(e) - 1)] ?? ''}` : '未排期'),
-                item.owner, formatActionStatus(status), item.dueDate ? `截止 ${item.dueDate}` : null,
-              ].filter(Boolean).join(' · ');
+    <section
+      id={card.id}
+      className={`act-widget-section span-${span}${isDrawerActive ? ' comment-active' : ''}`}
+      data-card-id={card.id}
+    >
+      <div className="act-widget-eyebrow">
+        {typeof cardIndex === 'number' && <span className="act-eyebrow-num num">{String(cardIndex).padStart(2, '0')}</span>}
+        <span>Action</span>
+      </div>
 
-              return (
-                <div key={item.id} id={item.id} className="gantt-row">
-                  <div className="gantt-task">
-                    <span className="gantt-task-name" title={item.title}>{item.title}</span>
-                    {item.period && <span className="gantt-task-span num">{item.period}</span>}
-                  </div>
-                  <div className="gantt-track">
-                    {ok ? (
-                      <div className={BAR_CLASS[status]} style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                        onPointerMove={(ev) => setTip({ title: item.title, meta, x: Math.min(window.innerWidth - 240, ev.clientX + 14), y: Math.max(12, ev.clientY - 56) })}
-                        onPointerLeave={() => setTip(null)} />
-                    ) : <span className="gantt-unscheduled">未排期</span>}
-                  </div>
+      <div className="act-main-card">
+        <header className="act-head">
+          <h2 className="act-title">{card.title}</h2>
+          {card.items.length > 0 && (
+            <div className="act-summary-right">
+              {card.items.length <= 12 && (
+                <div className="act-mini-pips" aria-hidden="true">
+                  {card.items.map((it) => (
+                    <span key={it.id} className={`act-mini-pip ${getStatus(it)}`} />
+                  ))}
                 </div>
-              );
-            })}
-          </div>
-          {tip && (
-            <div className="gantt-tooltip" role="tooltip" style={{ left: tip.x, top: tip.y }}>
-              <div>{tip.title}</div><div className="gantt-tooltip-sub">{tip.meta}</div>
+              )}
+              <span className="act-progress-text num">
+                <strong>{doneCount}</strong> / {card.items.length} 完成
+              </span>
             </div>
           )}
-        </div>
-      ) : (
-        <>
-          <div className="filter-bar">
-            <div className="filter-pills" role="group" aria-label="按状态筛选行动项">
-              {FILTER_OPTIONS.map((opt) => (
-                <button key={opt.key} type="button" className={`f-pill num${statusFilter === opt.key ? ' active' : ''}`}
-                  onClick={() => setStatusFilter(opt.key)}>
-                  {opt.dot && <span className={`b-dot ${opt.dot}`} aria-hidden="true" />}
-                  <span>{opt.label} {counts[opt.key]}</span>
-                </button>
-              ))}
+        </header>
+
+        {hasTimeline && (
+          <div className="act-timeline">
+            <div className="act-scale-row">
+              <span className="act-scale-spacer">排期节奏</span>
+              <div className="act-scale-cols num" style={{ gridTemplateColumns: `repeat(${totalCols}, 1fr)` }}>
+                {timeScale.map((col) => (
+                  <span key={col} className={`act-scale-col${col === card.todayMarker ? ' is-today' : ''}`}>{col}</span>
+                ))}
+              </div>
             </div>
-          </div>
-          <div className="action-list">
-            {!visibleItems.length ? <div className="empty-filter">当前筛选下暂无行动项</div> : visibleItems.map((item) => {
-              const status = getStatus(item);
-              const refLabel = item.agreementRef ? (agreementLabels?.[item.agreementRef] || item.agreementRef) : null;
-              return (
-                <div key={item.id} id={item.id} className={`action-row${status === 'done' ? ' is-done' : ''}`}>
-                  <select className="status-select" data-check-item={item.id} data-s={status} aria-label={`状态：${item.title}`}
-                    value={status} disabled={!canInteract || pendingId === item.id}
-                    onChange={(e) => void handleStatusChange(item, e.target.value as ActionStatus)}>
-                    {ACTION_STATUS_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                  </select>
-                  <div className="action-main">
-                    <div className="action-title">{item.title}</div>
-                    {item.agreementRef && refLabel && (
-                      <div className="action-refs">
-                        <button type="button" className="jump-link" onClick={() => onJumpTo?.(item.agreementRef!)}>↗ {refLabel}</button>
+
+            <div className={`act-tracks${hoveredId ? ' has-hover' : ''}`}>
+              {todayIdx >= 0 && (
+                <div
+                  className="act-today-hairline"
+                  aria-hidden="true"
+                  style={{ left: `calc(var(--act-track-label-w) + var(--act-track-gap) + (100% - var(--act-track-label-w) - var(--act-track-gap)) * ${(todayIdx + 0.5) / totalCols})` }}
+                />
+              )}
+              {card.items.map((item) => {
+                const status = getStatus(item);
+                const ok = typeof item.start === 'number' && typeof item.end === 'number' && item.start >= 1 && item.end >= item.start && item.end <= totalCols;
+                const s = ok ? item.start! : 1;
+                const e = ok ? item.end! : 1;
+                const leftPct = Math.max(0, Math.min(95, ((s - 1) / totalCols) * 100));
+                const widthPct = Math.max(4, Math.min(100 - leftPct, (Math.max(0.5, e - s + 1) / totalCols) * 100));
+                const linked = hoveredId === item.id || editingId === item.id;
+
+                return (
+                  <div
+                    key={item.id}
+                    className={`act-track-row${status === 'done' ? ' is-done' : ''}${linked ? ' is-linked' : ''}${canInteract ? ' is-clickable' : ''}`}
+                    onPointerEnter={() => setHoveredId(item.id)}
+                    onPointerLeave={() => setHoveredId((prev) => (prev === item.id ? null : prev))}
+                    onClick={canInteract ? (ev) => openItemPopover(item, triggerRefs.current[item.id] ?? ev.currentTarget) : undefined}
+                  >
+                    <span className="act-track-name" title={item.title}>{item.title}</span>
+                    {ok ? (
+                      <div className="act-track-lane">
+                        <div className={`act-track-bar ${status}`} style={{ left: `${leftPct}%`, width: `${widthPct}%` }} />
                       </div>
+                    ) : (
+                      <span className="act-unscheduled">未排期</span>
                     )}
                   </div>
-                  <div className="action-meta num">{[item.owner, item.dueDate || item.period].filter(Boolean).join(' · ') || '—'}</div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
-        </>
+        )}
+
+        <div className="act-linear-list">
+          {!card.items.length ? (
+            <div className="act-empty">暂无行动项</div>
+          ) : card.items.map((item) => {
+            const status = getStatus(item);
+            const itemNote = getNote(item);
+            const dueText = item.dueDate || item.period || '';
+            const isMe = Boolean(item.ownerId ? item.ownerId === actorId : (actorAlias && item.owner === actorAlias));
+            const isOpen = editingId === item.id;
+            const linked = hoveredId === item.id || isOpen;
+
+            return (
+              <div
+                key={item.id}
+                id={item.id}
+                className={`act-row${status === 'done' ? ' is-done' : ''}${linked ? ' is-linked' : ''}`}
+                onPointerEnter={() => setHoveredId(item.id)}
+                onPointerLeave={() => setHoveredId((prev) => (prev === item.id ? null : prev))}
+              >
+                <button
+                  ref={(el) => { triggerRefs.current[item.id] = el; }}
+                  type="button"
+                  className={`act-status-icon-btn${isOpen ? ' is-open' : ''}`}
+                  data-check-item={item.id}
+                  data-s={status}
+                  disabled={!canInteract}
+                  aria-expanded={isOpen}
+                  aria-label={`${item.title}，状态：${formatActionStatus(status)}${canInteract ? '，点击更新' : ''}`}
+                  title={canInteract ? `${formatActionStatus(status)} · 点击更新状态` : formatActionStatus(status)}
+                  onClick={() => openItemPopover(item, triggerRefs.current[item.id])}
+                >
+                  <StatusGlyph status={status} size={16} />
+                </button>
+
+                <div className="act-row-main">
+                  <div className="act-row-title-line">
+                    <span className="act-row-title" title={item.title}>{item.title}</span>
+                    {status === 'blocked' && <span className="act-blocked-tag">阻塞</span>}
+                  </div>
+                  {itemNote && <div className="act-row-note">{itemNote}</div>}
+                </div>
+
+                {(item.owner || dueText) && (
+                  <div className="act-row-meta">
+                    {item.owner && (
+                      <span className="act-owner">
+                        <span className={`act-avatar${isMe ? ' is-me' : ''}`} aria-hidden="true">{initialOf(item.owner)}</span>
+                        <span>{item.owner}{isMe ? '（我）' : ''}</span>
+                      </span>
+                    )}
+                    {dueText && <span className="act-due num">{dueText}</span>}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <CardUnderstanding cardId={card.id} variant="widget" />
+
+      {editingItem && canInteract && (
+        <div
+          ref={popoverRef}
+          className="act-status-popover"
+          role="dialog"
+          aria-label="更新行动状态"
+          style={popPos ? { left: `${popPos.left}px`, top: `${popPos.top}px` } : { visibility: 'hidden', left: 0, top: 0 }}
+        >
+          <div className="act-pop-head">
+            <span className="act-pop-title" title={editingItem.title}>{editingItem.title}</span>
+            <button type="button" className="act-pop-close" onClick={closePopover}>关闭</button>
+          </div>
+
+          <div className="act-pop-grid" role="radiogroup" aria-label="选择行动状态">
+            {ACTION_STATUS_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                role="radio"
+                aria-checked={selectedStatus === opt.value}
+                className={`act-pop-opt${selectedStatus === opt.value ? ` sel-${opt.value}` : ''}`}
+                onClick={() => setSelectedStatus(opt.value)}
+              >
+                <StatusGlyph status={opt.value} size={14} />
+                <span>{opt.label}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="act-pop-input-row">
+            <input
+              type="text"
+              className="act-pop-input"
+              placeholder="补充进度或阻塞说明（可选）"
+              aria-label="补充行动说明"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !submitting) void handleConfirm();
+              }}
+            />
+            <button
+              type="button"
+              className="act-pop-go"
+              disabled={submitting}
+              onClick={() => void handleConfirm()}
+            >
+              {submitting ? '…' : '确认'}
+            </button>
+          </div>
+
+          {submitError && <div className="act-pop-error" role="alert">{submitError}</div>}
+        </div>
       )}
-    </CardShell>
+    </section>
   );
 }
