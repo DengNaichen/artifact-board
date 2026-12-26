@@ -171,7 +171,9 @@ export function App() {
       setBoard((cur) => cur?.id === board.id && cur.understandings?.[cardId]?.key === key && cur.ref === board.ref && cur.revision === board.revision ? { ...cur, understandings: { ...cur.understandings, [cardId]: state } } : cur);
     } catch (err) { showToast(err instanceof ApiError && err.status === 409 ? '卡片已更新，请重新阅读后再标记。' : '未能更新理解标记，请重试。'); }
   };
-  const handleToggleActionStatus = async (itemId: string, nextStatus: ActionStatus) => { if (board) await run(async () => setBoard(await apiClient.recordReceipt(board.id, { revision: rev, targetId: itemId, action: 'submitted', actionStatus: nextStatus }, activeRef)), '更新行动项状态失败'); };
+  const handleToggleActionStatus = async (itemId: string, nextStatus: ActionStatus, note?: string, rethrow = false) => {
+    if (board) await run(async () => setBoard(await apiClient.recordReceipt(board.id, { revision: rev, targetId: itemId, action: 'submitted', actionStatus: nextStatus, note: note?.trim() || undefined }, activeRef)), '更新行动项状态失败', '已更新行动状态', rethrow);
+  };
   const handleSubmitReceipt = async (targetId: string, action: ReceiptAction, note: string) => { if (board) await run(async () => setBoard(await apiClient.recordReceipt(board.id, { revision: rev, targetId, action, note: note || undefined }, activeRef)), '提交回执失败', '已记录具名回执', true); };
   const handleSubmitVerification = async (entryId: string, p: { status: VerificationStatus; observed: string; evidenceRef: string }) => { if (board) await run(async () => setBoard(await apiClient.recordVerification(board.id, { revision: rev, entryId, status: p.status, observed: p.observed, evidenceRef: p.evidenceRef || undefined }, activeRef)), '提交核验记录失败', '已更新核验记录', true); };
   const handleAddComment = async (targetId: string, body: string, parentId?: string, attachmentIds?: string[]) => { if (board) await run(async () => { await apiClient.addComment(board.id, { revision: rev, targetId, parentId, body, attachmentIds }); await loadBoard(board.id, activeRef, true); }, '发送批注失败', parentId ? '已回复批注' : '已添加批注'); };
@@ -240,12 +242,12 @@ export function App() {
             </div>
           </div>
         )}
-        <BentoDock key={`${board.id}-${activeRef}-${board.revision}`} board={board} actor={session?.actor} canInteract={canInteractNow} onJumpTo={handleJumpTo} onToggleActionStatus={handleToggleActionStatus} />
+        <BentoDock key={`${board.id}-${activeRef}-${board.revision}`} board={board} actor={session?.actor} canInteract={canInteractNow} onJumpTo={handleJumpTo} onToggleActionStatus={(id, next) => handleToggleActionStatus(id, next)} />
         <UnderstandingContext.Provider value={{ actorId: session?.actor.id, states: board.understandings, onChange: session && !isHistoricalReadOnly ? handleUnderstanding : undefined }}>
           <div className="card-grid">
             {board.document.cards.map((card, idx) => {
               const common = { cardIndex: idx + 1, commentCount: countCardComments(card, board), isDrawerActive: drawerCardId === card.id, onToggleDrawer: (id: string) => setDrawerCardId((p) => (p === id ? null : id)) };
-              if (card.type === 'action') return <ActionCard key={card.id} {...common} card={card} actionStates={board.actionStates} canInteract={canInteractNow} agreementLabels={agreementLabels} onJumpTo={handleJumpTo} onToggleActionStatus={handleToggleActionStatus} />;
+              if (card.type === 'action') return <ActionCard key={card.id} {...common} card={card} revision={rev} actorId={session?.actor.id} actorAlias={session?.actor.alias} actionStates={board.actionStates} canInteract={canInteractNow} agreementLabels={agreementLabels} onJumpTo={handleJumpTo} onToggleActionStatus={(id, next, note) => handleToggleActionStatus(id, next, note, true)} />;
               if (card.type === 'agreement') return <AgreementCard key={card.id} {...common} card={card} revision={rev} legacySignerIds={board.legacySignerIds} actorId={session?.actor.id} actorLabel={session?.actor.label} receipts={board.receipts} canInteract={canInteractNow} requestedClauseId={requestedClauseId} crossRefsByClauseId={crossRefsByClauseId} onClearRequestedClause={() => setRequestedClauseId(null)} onJumpTo={handleJumpTo} onSubmitReceipt={handleSubmitReceipt} />;
               if (card.type === 'deliverable') return <DeliverableCard key={card.id} {...common} card={card} attachments={board.attachments ?? []} canUpload={canInteractNow} agreementLabels={agreementLabels} onJumpTo={handleJumpTo} onUploadAttachment={handleUploadAttachment} onPreviewImage={setLightboxItem} onDownloadAttachment={(i) => void handleDownloadAttachment(i)} />;
               return <VerificationCard key={card.id} {...common} card={card} verifications={board.verifications} attachments={board.attachments ?? []} canInteract={canInteractNow} onSubmitVerification={handleSubmitVerification} onUploadAttachment={handleUploadAttachment} onPreviewImage={setLightboxItem} onDownloadAttachment={(i) => void handleDownloadAttachment(i)} />;
