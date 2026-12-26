@@ -1,8 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AgreementCardData, AgreementClause, Receipt, ReceiptAction } from '../../types/board';
 import { canSignClause, evaluateClauseStatus, resolveCardSpan, signerId } from '../../types/board';
-import { formatReceiptAction } from '../../utils/format';
-import { CardShell } from '../CardShell';
+import { avatarToneFor, CardUnderstanding } from '../CardUnderstanding';
 import { MarkdownContent } from '../MarkdownContent';
 
 export interface CrossRefLink { id: string; label: string }
@@ -26,178 +25,330 @@ interface AgreementCardProps {
   onSubmitReceipt: (targetId: string, action: ReceiptAction, note: string) => Promise<void>;
 }
 
-const CHOICES: Array<{ value: ReceiptAction; label: string; cls: string; submit: string }> = [
-  { value: 'approved', label: '确认通过', cls: 'sel-approve', submit: '提交通过回执' },
-  { value: 'changes_requested', label: '需修改', cls: 'sel-change', submit: '提交需修改' },
-  { value: 'waived', label: '豁免', cls: 'sel-waive', submit: '提交豁免' },
+const CHOICES: Array<{ value: ReceiptAction; label: string; dot: string; sel: string }> = [
+  { value: 'approved', label: '通过', dot: 'approved', sel: 'sel-approved' },
+  { value: 'changes_requested', label: '需修改', dot: 'changes_requested', sel: 'sel-changes_requested' },
+  { value: 'waived', label: '豁免', dot: 'waived', sel: 'sel-waived' },
 ];
 
-const receiptTone = (act?: ReceiptAction) =>
-  act === 'approved' || act === 'waived' ? ['is-ok', 'green'] : act === 'changes_requested' ? ['is-bad', 'red'] : ['', 'idle'];
+type ClauseVisualKind = 'approved' | 'pending' | 'changes_requested' | 'waived';
 
-function renderProposal(proposal: AgreementClause['proposed']) {
-  if (!proposal) return null;
-  const lines = typeof proposal === 'string'
-    ? [proposal]
-    : [
-        proposal.title,
-        proposal.condition,
-        proposal.requiredEvidence && `建议依据：${proposal.requiredEvidence}`,
-        proposal.requiredApprovers?.length && `拟议签署方：${proposal.requiredApprovers.join(' / ')}`,
-        (proposal.reason || proposal.rationale) && `理由：${proposal.reason || proposal.rationale}`,
-      ].filter(Boolean) as string[];
-  return (
-    <div className="clause-proposal">
-      <span className="clause-proposal-label">变更提案（未生效）</span>
-      {lines.map((line, i) => <span key={i} className="clause-proposal-text">{line}</span>)}
-    </div>
-  );
+function clauseVisualState(clause: AgreementClause, allReceipts: Receipt[]): { kind: ClauseVisualKind; label: string; ev: ReturnType<typeof evaluateClauseStatus> } {
+  const ev = evaluateClauseStatus(clause, allReceipts);
+  const required = clause.requiredApprovers ?? [];
+  if (ev.state === 'changes_requested') {
+    return { kind: 'changes_requested', label: '需修改', ev };
+  }
+  if (ev.state === 'approved') {
+    const hasWaived = ev.currentReceipts.some((r) => r.action === 'waived');
+    const allApproved = ev.currentReceipts.length > 0 && ev.currentReceipts.every((r) => r.action === 'approved');
+    if (hasWaived && !allApproved) {
+      return { kind: 'waived', label: required.length ? `已豁免 · ${ev.metCount}/${ev.requiredCount}` : '已豁免', ev };
+    }
+    return { kind: 'approved', label: required.length ? `已满足 · ${ev.metCount}/${ev.requiredCount}` : '已确认', ev };
+  }
+  return { kind: 'pending', label: required.length ? `待确认 · ${ev.metCount}/${ev.requiredCount}` : '待确认', ev };
+}
+
+function signerStateClass(action?: ReceiptAction): string {
+  if (action === 'approved') return 'state-approved';
+  if (action === 'changes_requested') return 'state-changes_requested';
+  if (action === 'waived') return 'state-waived';
+  return '';
+}
+
+function signerSuffix(action?: ReceiptAction): string {
+  if (action === 'approved') return '✓';
+  if (action === 'changes_requested') return '需改';
+  if (action === 'waived') return '豁免';
+  return '';
+}
+
+function initialOf(name: string): string {
+  return Array.from(name.trim())[0]?.toUpperCase() || '?';
 }
 
 export function AgreementCard({
-  card, cardIndex, revision, actorId, legacySignerIds, actorLabel, receipts, commentCount,
-  isDrawerActive, canInteract, requestedClauseId, crossRefsByClauseId,
-  onClearRequestedClause, onJumpTo, onToggleDrawer, onSubmitReceipt,
+  card, cardIndex, revision, actorId, legacySignerIds, actorLabel, receipts,
+  isDrawerActive, canInteract, requestedClauseId,
+  onClearRequestedClause, onSubmitReceipt,
 }: AgreementCardProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [selectedAction, setSelectedAction] = useState<ReceiptAction | null>(null);
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [popPos, setPopPos] = useState<{ left: number; top: number } | null>(null);
+
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const triggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const clauses = card.clauses ?? [];
 
-  const resetForm = (nextId: string | null = null) => {
-    setEditingId(nextId); setSelectedAction(null); setNote(''); setSubmitError(null);
-  };
+  const closePopover = useCallback(() => {
+    setEditingId(null);
+    setSelectedAction(null);
+    setNote('');
+    setSubmitError(null);
+    setPopPos(null);
+  }, []);
+
+  const openClausePopover = useCallback((clause: AgreementClause) => {
+    if (editingId === clause.id) {
+      closePopover();
+      return;
+    }
+    const ev = evaluateClauseStatus(clause, receipts[clause.id] ?? []);
+    const mine = ev.currentReceipts.find((r) => r.actorId === actorId);
+    const validChoice = mine && CHOICES.some((c) => c.value === mine.action) ? mine.action : null;
+    setEditingId(clause.id);
+    setSelectedAction(validChoice);
+    setNote(mine?.note ?? '');
+    setSubmitError(null);
+  }, [actorId, closePopover, editingId, receipts]);
+
+  const positionPopover = useCallback(() => {
+    if (!editingId) return;
+    const trigger = triggerRefs.current[editingId];
+    const pop = popoverRef.current;
+    if (!trigger || !pop) return;
+    const rect = trigger.getBoundingClientRect();
+    const popRect = pop.getBoundingClientRect();
+    let left = rect.left;
+    if (left + popRect.width > window.innerWidth - 16) left = window.innerWidth - popRect.width - 16;
+    if (left < 16) left = 16;
+    let top = rect.bottom + 8;
+    if (top + popRect.height > window.innerHeight - 16) top = rect.top - popRect.height - 8;
+    if (top < 16) top = 16;
+    setPopPos({ left, top });
+  }, [editingId]);
+
+  useLayoutEffect(() => {
+    if (!editingId) return;
+    positionPopover();
+    window.addEventListener('resize', positionPopover);
+    window.addEventListener('scroll', positionPopover, true);
+    return () => {
+      window.removeEventListener('resize', positionPopover);
+      window.removeEventListener('scroll', positionPopover, true);
+    };
+  }, [editingId, positionPopover, submitError]);
 
   useEffect(() => {
-    if (requestedClauseId && canInteract && clauses.some((c) => c.id === requestedClauseId && canSignClause(c, actorId, legacySignerIds))) {
-      resetForm(requestedClauseId);
+    if (!editingId) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (popoverRef.current?.contains(target)) return;
+      if (triggerRefs.current[editingId]?.contains(target)) return;
+      closePopover();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closePopover();
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [editingId, closePopover]);
+
+  useEffect(() => {
+    if (!requestedClauseId || !canInteract) return;
+    const target = clauses.find((c) => c.id === requestedClauseId && canSignClause(c, actorId, legacySignerIds));
+    if (target) {
+      openClausePopover(target);
       onClearRequestedClause?.();
     }
-  }, [requestedClauseId, canInteract, actorId, legacySignerIds, clauses, onClearRequestedClause]);
+  }, [requestedClauseId, canInteract, actorId, legacySignerIds, clauses, openClausePopover, onClearRequestedClause]);
 
-  useEffect(() => { resetForm(); }, [revision]);
+  useEffect(() => { closePopover(); }, [revision, closePopover]);
 
-  async function handleConfirm(clauseId: string) {
-    if (submitting || !selectedAction) return;
-    setSubmitting(true); setSubmitError(null);
+  async function handleConfirm() {
+    if (!editingId || submitting || !selectedAction) return;
+    setSubmitting(true);
+    setSubmitError(null);
     try {
-      await onSubmitReceipt(clauseId, selectedAction, note.trim());
-      resetForm();
+      await onSubmitReceipt(editingId, selectedAction, note.trim());
+      closePopover();
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : '提交失败，请重试');
-    } finally { setSubmitting(false); }
+    } finally {
+      setSubmitting(false);
+    }
   }
 
-  const totalSlots = clauses.reduce((sum, c) => sum + (c.requiredApprovers?.length ?? 0), 0);
-  const subtitle = card.subtitle || (clauses.length ? `${clauses.length} 项约定${totalSlots ? ` · ${totalSlots} 个签署位` : ''}` : undefined);
+  const editingIdx = editingId ? clauses.findIndex((c) => c.id === editingId) : -1;
+  const span = clauses.length >= 2 ? 'full' : resolveCardSpan(card);
 
   return (
-    <CardShell cardId={card.id} cardIndex={cardIndex} cardType="agreement" title={card.title} subtitle={subtitle}
-      span={clauses.length >= 2 ? 'full' : resolveCardSpan(card)} commentCount={commentCount}
-      isDrawerActive={isDrawerActive} onToggleDrawer={onToggleDrawer}>
-      {card.markdown && <MarkdownContent source={card.markdown} className="agreement-intro" />}
-      <div className={`agree-grid${clauses.length === 1 ? ' single-col' : ''}`}>
+    <section
+      id={card.id}
+      className={`agree-widget-section span-${span}${isDrawerActive ? ' comment-active' : ''}`}
+      data-card-id={card.id}
+    >
+      <div className="agree-widget-eyebrow">
+        {typeof cardIndex === 'number' && <span className="agree-eyebrow-num mono">{String(cardIndex).padStart(2, '0')}</span>}
+        <span>Agreement</span>
+      </div>
+
+      <header className="agree-widget-head-card">
+        <h2 className="agree-widget-title">{card.title}</h2>
+        {card.markdown && <MarkdownContent source={card.markdown} className="agree-widget-intro" />}
+      </header>
+
+      <div className={`agree-widget-grid${clauses.length <= 1 ? ' single-col' : ''}`}>
         {clauses.map((clause, idx) => {
-          const ev = evaluateClauseStatus(clause, receipts[clause.id] ?? []);
-          const isEditing = editingId === clause.id;
+          const { kind, label, ev } = clauseVisualState(clause, receipts[clause.id] ?? []);
           const required = clause.requiredApprovers ?? [];
           const keys = clause.requiredApproverIds ?? required;
           const canSign = canInteract && canSignClause(clause, actorId, legacySignerIds);
           const extra = ev.currentReceipts.filter((r) => !keys.includes(clause.requiredApproverIds ? r.actorId : r.actorLabel));
-          const refs = crossRefsByClauseId?.[clause.id] ?? [];
-          const pillCls = ev.state === 'approved' ? 'green' : ev.state === 'changes_requested' ? 'red' : 'amber';
-          const pillLabel = ev.state === 'changes_requested' ? '需修改'
-            : `${ev.state === 'approved' ? (required.length ? '已满足' : '已确认') : '待确认'}${required.length ? ` · ${ev.metCount}/${ev.requiredCount}` : ''}`;
-          const openOrToggle = () => { if (canSign) isEditing ? resetForm() : resetForm(clause.id); };
+          const isEditing = editingId === clause.id;
+          const myExtraReceipt = required.length === 0 ? extra.find((r) => r.actorId === actorId) : undefined;
+          const showOpenSelfChip = required.length === 0 && canSign && !myExtraReceipt;
 
           return (
-            <div key={clause.id} id={clause.id} className="agree-bento-card">
-              <div className="abc-head">
-                <span className="card-index agree num">{String(idx + 1).padStart(2, '0')}</span>
-                <div className="abc-head-right">
-                  {ev.hasStale && <span className="st-pill muted num">v{ev.staleReceipts[0].revision} 待重签</span>}
-                  <span className={`st-pill ${pillCls} num`}><span className={`b-dot ${pillCls}`} aria-hidden="true" /><span>{pillLabel}</span></span>
+            <article key={clause.id} id={clause.id} className="agree-sub-widget">
+              <div className="agree-sub-top">
+                <div className="agree-sub-id">
+                  <span className={`agree-s-dot ${kind}`} aria-hidden="true" />
+                  <span className="agree-sub-idx mono">{String(idx + 1).padStart(2, '0')}</span>
                 </div>
+                <span className={`agree-status-pill ${kind} mono`}>{label}</span>
               </div>
-              <h3 className="abc-title">{clause.title}</h3>
-              <p className="abc-cond">{clause.condition}</p>
-              {(clause.requiredEvidence || refs.length > 0) && (
-                <div className="abc-meta">
-                  {clause.requiredEvidence && <span>依据：{clause.requiredEvidence}</span>}
-                  {refs.map((r) => <button key={r.id} type="button" className="jump-link" onClick={() => onJumpTo?.(r.id)}>{r.label} ↗</button>)}
-                </div>
-              )}
-              {renderProposal(clause.proposed)}
 
-              <div className="abc-dock">
-                <div className="dock-row">
-                  <div className="signer-chips">
-                    {required.map((name, i) => {
-                      const memberId = signerId(clause, i, legacySignerIds);
-                      const mine = Boolean(memberId && memberId === actorId);
-                      const rec = ev.byActor[keys[i]];
-                      const [stCls, dotCls] = receiptTone(rec?.action);
-                      const suffix = rec?.action === 'approved' ? ' ✓' : rec?.action === 'changes_requested' ? ' 需改' : rec?.action === 'waived' ? ' 豁免' : '';
-                      return (
-                        <button key={keys[i]} type="button" className={`signer-chip ${stCls}${isEditing && mine ? ' is-open' : ''}`}
-                          disabled={!canSign || !mine} title={rec?.note ? `${name}：${rec.note}` : undefined} onClick={openOrToggle}>
-                          <span className={`b-dot ${dotCls}`} aria-hidden="true" />
-                          <span>{name}{mine ? '（我）' : ''}{suffix || (!rec && !memberId ? ' · 待加入或绑定' : '')}</span>
-                        </button>
-                      );
-                    })}
-                    {extra.map((rec) => (
-                      <span key={rec.id} className={`signer-chip static ${receiptTone(rec.action)[0]}`} title={rec.note || undefined}>
-                        <span>{rec.actorLabel} · {formatReceiptAction(rec.action)}</span>
-                      </span>
-                    ))}
-                    {!required.length && !extra.length && <span className="dock-hint">暂无具名回执</span>}
-                  </div>
-                  {canSign && (
-                    <button type="button" className="dock-action-btn" onClick={openOrToggle}>
-                      {isEditing ? '收起' : ev.currentReceipts.some((r) => r.actorId === actorId) ? '更新回执' : '填写回执'}
-                    </button>
-                  )}
-                </div>
+              <h3 className="agree-sub-title">{clause.title}</h3>
+              <p className="agree-sub-cond">{clause.condition}</p>
 
-                {ev.currentReceipts.some((r) => r.note) && (
-                  <div className="abc-notes">
-                    {ev.currentReceipts.filter((r) => r.note).map((r) => (
-                      <div key={r.id} className="abc-note-line"><strong>{r.actorLabel}</strong>：{r.note}</div>
-                    ))}
-                  </div>
-                )}
-
-                {isEditing && canSign && (
-                  <div className="inline-sign-box">
-                    <div className="isb-head">
-                      <span>以 {actorLabel || '当前身份'} 填写回执{revision > 0 ? `（v${revision}）` : ''}</span>
-                      <button type="button" className="mini-act" onClick={() => resetForm()}>取消</button>
-                    </div>
-                    <div className="isb-choices" role="radiogroup" aria-label="回执结论">
-                      {CHOICES.map((opt) => (
-                        <button key={opt.value} type="button" role="radio" aria-checked={selectedAction === opt.value}
-                          className={`choice-btn${selectedAction === opt.value ? ` ${opt.cls}` : ''}`}
-                          onClick={() => setSelectedAction(opt.value)}>{opt.label}</button>
-                      ))}
-                    </div>
-                    <textarea className="note-input" rows={2} placeholder="可选备注（提交失败会保留已填内容）"
-                      aria-label="补充回执备注" value={note} onChange={(e) => setNote(e.target.value)} />
-                    {submitError && <div className="isb-error" role="alert">{submitError}</div>}
-                    <div className="form-foot">
-                      <button type="button" className="form-submit" disabled={submitting || !selectedAction} onClick={() => void handleConfirm(clause.id)}>
-                        {submitting ? '提交中…' : (CHOICES.find((c) => c.value === selectedAction)?.submit ?? '选择结论后提交')}
+              <div className="agree-signers-row">
+                {required.map((name, i) => {
+                  const memberId = signerId(clause, i, legacySignerIds);
+                  const mine = Boolean(memberId && memberId === actorId);
+                  const rec = ev.byActor[keys[i]];
+                  const clickable = mine && canSign;
+                  const suffix = signerSuffix(rec?.action);
+                  const noteText = rec?.note ? `${name}：${rec.note}` : undefined;
+                  return (
+                    <span key={keys[i]} className="agree-signer-anchor">
+                      <button
+                        ref={clickable ? (el) => { triggerRefs.current[clause.id] = el; } : undefined}
+                        type="button"
+                        className={`agree-signer-pill ${clickable ? 'is-mine' : 'is-static'} ${signerStateClass(rec?.action)}${isEditing && clickable ? ' is-open' : ''}`}
+                        disabled={!clickable}
+                        data-note={noteText}
+                        title={noteText}
+                        onClick={clickable ? () => openClausePopover(clause) : undefined}
+                      >
+                        <span className={`agree-avatar-dot ${avatarToneFor(memberId || name)}`} aria-hidden="true">{initialOf(name)}</span>
+                        <span>{name}{mine ? '（我）' : ''}</span>
+                        {suffix && <span className="agree-signer-mark">{suffix}</span>}
+                        {rec?.note && <span className="agree-note-pip" aria-hidden="true" />}
                       </button>
-                    </div>
-                  </div>
+                    </span>
+                  );
+                })}
+
+                {extra.map((rec) => {
+                  const mine = Boolean(actorId && rec.actorId === actorId);
+                  const clickable = mine && canSign;
+                  const suffix = signerSuffix(rec.action);
+                  const noteText = rec.note ? `${rec.actorLabel}：${rec.note}` : undefined;
+                  return (
+                    <span key={rec.id} className="agree-signer-anchor">
+                      <button
+                        ref={clickable ? (el) => { triggerRefs.current[clause.id] = el; } : undefined}
+                        type="button"
+                        className={`agree-signer-pill ${clickable ? 'is-mine' : 'is-static'} ${signerStateClass(rec.action)}${isEditing && clickable ? ' is-open' : ''}`}
+                        disabled={!clickable}
+                        data-note={noteText}
+                        title={noteText}
+                        onClick={clickable ? () => openClausePopover(clause) : undefined}
+                      >
+                        <span className={`agree-avatar-dot ${avatarToneFor(rec.actorId || rec.actorLabel)}`} aria-hidden="true">{initialOf(rec.actorLabel)}</span>
+                        <span>{rec.actorLabel}{mine ? '（我）' : ''}</span>
+                        {suffix && <span className="agree-signer-mark">{suffix}</span>}
+                        {rec.note && <span className="agree-note-pip" aria-hidden="true" />}
+                      </button>
+                    </span>
+                  );
+                })}
+
+                {showOpenSelfChip && (
+                  <span className="agree-signer-anchor">
+                    <button
+                      ref={(el) => { triggerRefs.current[clause.id] = el; }}
+                      type="button"
+                      className={`agree-signer-pill is-mine${isEditing ? ' is-open' : ''}`}
+                      onClick={() => openClausePopover(clause)}
+                    >
+                      <span className={`agree-avatar-dot ${avatarToneFor(actorId || actorLabel || 'me')}`} aria-hidden="true">{initialOf(actorLabel || '我')}</span>
+                      <span>{actorLabel ? `${actorLabel}（我）` : '我（待确认）'}</span>
+                    </button>
+                  </span>
+                )}
+
+                {!required.length && !extra.length && !showOpenSelfChip && (
+                  <span className="agree-dock-hint">暂无具名回执</span>
                 )}
               </div>
-            </div>
+            </article>
           );
         })}
       </div>
-    </CardShell>
+
+      <CardUnderstanding cardId={card.id} variant="widget" />
+
+      {editingId && canInteract && (
+        <div
+          ref={popoverRef}
+          className="agree-receipt-popover"
+          role="dialog"
+          aria-label="填写条款回执"
+          style={popPos ? { left: `${popPos.left}px`, top: `${popPos.top}px` } : { visibility: 'hidden', left: 0, top: 0 }}
+        >
+          <div className="agree-pop-head">
+            <span>条款 {editingIdx >= 0 ? String(editingIdx + 1).padStart(2, '0') : ''} · {actorLabel || '我'}{revision > 0 ? `（v${revision}）` : ''}</span>
+            <button type="button" className="agree-pop-close" onClick={closePopover}>关闭</button>
+          </div>
+          <div className="agree-pop-seg" role="radiogroup" aria-label="回执结论">
+            {CHOICES.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                role="radio"
+                aria-checked={selectedAction === opt.value}
+                className={`agree-pop-opt${selectedAction === opt.value ? ` ${opt.sel}` : ''}`}
+                onClick={() => setSelectedAction(opt.value)}
+              >
+                <span className={`agree-s-dot ${opt.dot}`} aria-hidden="true" />
+                <span>{opt.label}</span>
+              </button>
+            ))}
+          </div>
+          <div className="agree-pop-input-row">
+            <input
+              type="text"
+              className="agree-pop-input"
+              placeholder="补充备注（可选）"
+              aria-label="补充回执备注"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && selectedAction && !submitting) void handleConfirm();
+              }}
+            />
+            <button
+              type="button"
+              className="agree-pop-go"
+              disabled={submitting || !selectedAction}
+              onClick={() => void handleConfirm()}
+            >
+              {submitting ? '…' : '确认'}
+            </button>
+          </div>
+          {submitError && <div className="agree-pop-error" role="alert">{submitError}</div>}
+        </div>
+      )}
+    </section>
   );
 }
