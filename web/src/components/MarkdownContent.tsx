@@ -4,13 +4,13 @@ import { renderMarkdown } from '../utils/markdown';
 import { useTheme, type ThemeMode } from '../utils/theme';
 import { LightboxDialog } from './ImageLightbox';
 
-const LOCAL_SANS = '"Roboto", -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
-const LOCAL_MONO = '"Roboto Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+const LOCAL_SANS = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
+const LOCAL_MONO = 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace';
 const TOP_LEVEL_LR_RE = /^(\s*(?:%%[^\n]*\n\s*)*)(flowchart|graph)([ \t]+)(LR|RL)\b/i;
 
 const PALETTES: Record<ThemeMode, { bg: string; fg: string; surface: string; sec: string; border: string; tertBorder: string; line: string; accent: string }> = {
-  light: { bg: '#F8F8F8', fg: '#0F0F0F', surface: '#FFFFFF', sec: '#F2F2F2', border: '#D9D9D9', tertBorder: '#E5E5E5', line: '#606060', accent: '#065FD4' },
-  dark: { bg: '#181818', fg: '#F1F1F1', surface: '#242424', sec: '#212121', border: '#3F3F3F', tertBorder: '#303030', line: '#AAAAAA', accent: '#3EA6FF' },
+  light: { bg: '#F7F7F5', fg: '#18181B', surface: '#FFFFFF', sec: '#F4F4F5', border: '#E4E4E7', tertBorder: '#E5E5E5', line: '#71717A', accent: '#6366F1' },
+  dark: { bg: '#222228', fg: '#F4F4F6', surface: '#1B1B1F', sec: '#27272E', border: '#3A3A44', tertBorder: '#303038', line: '#A1A1AA', accent: '#818CF8' },
 };
 
 interface RenderedDiagram {
@@ -90,23 +90,73 @@ function renderFallbackMermaid(code: string, theme: ThemeMode): Promise<Rendered
 
 type Segment = { kind: 'markdown' | 'mermaid'; content: string };
 
-function splitMarkdownSegments(source: string): Segment[] {
+// Fence-aware splitter so ```mermaid nested inside outer ````code```` fences is never misparsed as a diagram.
+export function splitMarkdownSegments(source: string): Segment[] {
+  const lines = source.split(/\r?\n/);
   const segments: Segment[] = [];
-  let lastIndex = 0;
-  for (const match of source.matchAll(/```mermaid[ \t]*\r?\n([\s\S]*?)```/g)) {
-    const idx = match.index ?? 0;
-    const before = source.slice(lastIndex, idx);
-    if (before.trim()) segments.push({ kind: 'markdown', content: before });
-    const code = (match[1] ?? '').trim();
-    if (code) segments.push({ kind: 'mermaid', content: code });
-    lastIndex = idx + match[0].length;
+  let mdBuf: string[] = [];
+  let mermaidBuf: string[] = [];
+  let outerFence: { char: '`' | '~'; len: number } | null = null;
+  let mermaidFence: { char: '`' | '~'; len: number } | null = null;
+
+  const flushMd = () => {
+    const text = mdBuf.join('\n');
+    if (text.trim()) segments.push({ kind: 'markdown', content: text });
+    mdBuf = [];
+  };
+
+  for (const line of lines) {
+    if (mermaidFence) {
+      const closeRe = new RegExp(`^[ \\t]{0,3}${mermaidFence.char}{${mermaidFence.len},}[ \\t]*$`);
+      if (closeRe.test(line)) {
+        const code = mermaidBuf.join('\n').trim();
+        if (code) segments.push({ kind: 'mermaid', content: code });
+        mermaidBuf = [];
+        mermaidFence = null;
+      } else {
+        mermaidBuf.push(line);
+      }
+      continue;
+    }
+
+    if (outerFence) {
+      mdBuf.push(line);
+      const closeRe = new RegExp(`^[ \\t]{0,3}${outerFence.char}{${outerFence.len},}[ \\t]*$`);
+      if (closeRe.test(line)) outerFence = null;
+      continue;
+    }
+
+    const openMatch = line.match(/^[ \t]{0,3}(`{3,}|~{3,})[ \t]*([^\s`~]*)[ \t]*$/);
+    if (openMatch) {
+      const fence = openMatch[1];
+      const info = openMatch[2].toLowerCase();
+      const char = fence[0] as '`' | '~';
+      if (info === 'mermaid') {
+        flushMd();
+        mermaidFence = { char, len: fence.length };
+      } else {
+        outerFence = { char, len: fence.length };
+        mdBuf.push(line);
+      }
+      continue;
+    }
+
+    mdBuf.push(line);
   }
-  const rest = source.slice(lastIndex);
-  if (rest.trim()) segments.push({ kind: 'markdown', content: rest });
+
+  // Unclosed mermaid fence falls back safely to markdown text
+  if (mermaidFence) {
+    mdBuf.push(`${mermaidFence.char.repeat(mermaidFence.len)}mermaid`, ...mermaidBuf);
+  }
+  flushMd();
   return segments;
 }
 
-function MermaidBlock({ code, theme }: { code: string; theme: ThemeMode }) {
+function wrapTablesForScroll(html: string): string {
+  return html.replace(/<table\b/g, '<div class="deliv-table-wrap"><table').replace(/<\/table>/g, '</table></div>');
+}
+
+function MermaidBlock({ code, theme, variant }: { code: string; theme: ThemeMode; variant: 'default' | 'deliverable' }) {
   const reactId = useId();
   const scopeId = useMemo(() => `bm-${reactId.replace(/[^a-zA-Z0-9_-]/g, '')}`, [reactId]);
   const [fallbackResult, setFallbackResult] = useState<RenderedDiagram | null>(null);
@@ -165,6 +215,49 @@ function MermaidBlock({ code, theme }: { code: string; theme: ThemeMode }) {
   }, [zoomOpen, active, scopeId, theme]);
   const canvasStyle = active?.width ? ({ '--mermaid-natural-w': `${active.width}px` } as CSSProperties) : undefined;
 
+  if (variant === 'deliverable') {
+    return (
+      <>
+        <div className="deliv-diagram" data-mermaid-block="true" data-mermaid-theme={theme} data-mermaid-engine={active?.engine ?? 'none'}>
+          <div className="deliv-diag-controls">
+            {showDiagram && canToggleLayout && (
+              <button type="button" className="deliv-diag-link" onClick={() => setPreferHorizontal((v) => !v)}>
+                {isReflowedVertical ? '横向' : '纵向'}
+              </button>
+            )}
+            {!errorMsg && (
+              <button type="button" className="deliv-diag-link" onClick={() => setViewMode((v) => (v === 'diagram' ? 'source' : 'diagram'))}>
+                {viewMode === 'diagram' ? '源码' : '图形'}
+              </button>
+            )}
+            {showDiagram && <button type="button" className="deliv-diag-link" onClick={() => setZoomOpen(true)}>放大</button>}
+          </div>
+
+          {showDiagram && active ? (
+            <div className="mermaid-canvas deliv-diagram-canvas" data-mermaid-engine={active.engine} data-mermaid-wide={String(isWide)}
+              style={canvasStyle} role="button" tabIndex={0} aria-label="点击放大查看关系图"
+              onClick={() => setZoomOpen(true)}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setZoomOpen(true); } }}
+              dangerouslySetInnerHTML={{ __html: active.svg }} />
+          ) : (
+            <div className="deliv-diag-source-wrap">
+              <pre className="deliv-diag-source-pre"><code>{code}</code></pre>
+              {errorMsg && <div className="deliv-diag-error" role="status">图形渲染回退为源码：{errorMsg}</div>}
+            </div>
+          )}
+        </div>
+
+        {zoomOpen && zoomSvg && active && (
+          <LightboxDialog ariaLabel="关系图放大查看" closeLabel="关闭图形预览" title="关系图"
+            meta={isWide ? '可左右滚动' : undefined} shellClass="lightbox-mermaid-shell" onClose={() => setZoomOpen(false)}>
+            <div className="lightbox-stage lightbox-mermaid-stage" data-mermaid-engine={active.engine}
+              data-mermaid-wide={String(isWide)} style={canvasStyle} dangerouslySetInnerHTML={{ __html: zoomSvg }} />
+          </LightboxDialog>
+        )}
+      </>
+    );
+  }
+
   return (
     <>
       <div className="mermaid-block" data-mermaid-block="true" data-mermaid-theme={theme} data-mermaid-engine={active?.engine ?? 'none'}>
@@ -215,17 +308,22 @@ function MermaidBlock({ code, theme }: { code: string; theme: ThemeMode }) {
   );
 }
 
-export function MarkdownContent({ source, className }: { source: string; className?: string }) {
+export function MarkdownContent({ source, className, variant = 'default' }: { source: string; className?: string; variant?: 'default' | 'deliverable' }) {
   const { theme } = useTheme();
   const segments = useMemo(() => splitMarkdownSegments(source), [source]);
   if (!source) return null;
+  const rootClass = variant === 'deliverable' ? 'deliv-prose-flow' : 'md-prose';
+
   return (
-    <div className={`md-prose${className ? ` ${className}` : ''}`}>
-      {segments.map((seg, i) =>
-        seg.kind === 'mermaid'
-          ? <MermaidBlock key={`mermaid-${i}`} code={seg.content} theme={theme} />
-          : <div key={`md-${i}`} dangerouslySetInnerHTML={{ __html: renderMarkdown(seg.content) }} />
-      )}
+    <div className={`${rootClass}${className ? ` ${className}` : ''}`}>
+      {segments.map((seg, i) => {
+        if (seg.kind === 'mermaid') {
+          return <MermaidBlock key={`mermaid-${i}`} code={seg.content} theme={theme} variant={variant} />;
+        }
+        const html = renderMarkdown(seg.content);
+        const safeHtml = variant === 'deliverable' ? wrapTablesForScroll(html) : html;
+        return <div key={`md-${i}`} dangerouslySetInnerHTML={{ __html: safeHtml }} />;
+      })}
     </div>
   );
 }
