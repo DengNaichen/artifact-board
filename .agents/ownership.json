@@ -1,0 +1,82 @@
+{
+  "_managedBy": "repo-harness",
+  "schemaVersion": 1,
+  "defaultOwner": "@DengNaichen",
+  "contracts": {
+    "description": "Read-only shared contracts during parallel agent runs. Modify via a dedicated Contract PR with AGENT_SCOPE=contracts.",
+    "paths": [
+      "docs/api-contract.md",
+      "docs/contract-v2.md",
+      "docs/data-model.md",
+      "docs/mcp.md",
+      "migrations/**",
+      "src/schema.js"
+    ],
+    "owners": [
+      "@DengNaichen"
+    ]
+  },
+  "domains": {
+    "worker": {
+      "paths": [
+        "src/**",
+        "examples/**",
+        "wrangler.jsonc",
+        "package.json",
+        "package-lock.json"
+      ],
+      "owners": [
+        "@DengNaichen"
+      ]
+    },
+    "web": {
+      "stack": "ts",
+      "paths": [
+        "web/**"
+      ],
+      "owners": [
+        "@DengNaichen"
+      ]
+    },
+    "plugin": {
+      "paths": [
+        ".agents/plugin.json",
+        ".agents/skills/artifact-board/**",
+        ".agents/skills/artifact-board-init/**",
+        "scripts/plugin.py",
+        "scripts/test_plugin.py",
+        "docs/plugin.md"
+      ],
+      "owners": [
+        "@DengNaichen"
+      ]
+    },
+    "infra": {
+      "paths": [
+        ".github/**",
+        ".githooks/**",
+        ".agents/**",
+        ".claude/**",
+        ".codex/**",
+        ".cursor/**",
+        "scripts/**"
+      ],
+      "owners": [
+        "@DengNaichen"
+      ]
+    },
+    "docs": {
+      "paths": [
+        "docs/**",
+        "README.md",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "GEMINI.md",
+        "LICENSE"
+      ],
+      "owners": [
+        "@DengNaichen"
+      ]
+    }
+  }
+}

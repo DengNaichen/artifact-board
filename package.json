@@ -10,6 +10,8 @@
     "db:local": "wrangler d1 migrations apply DB --local --config wrangler.jsonc",
     "db:remote": "wrangler d1 migrations apply DB --remote --config wrangler.jsonc",
     "build": "npm run build:web && wrangler deploy --dry-run --outdir dist",
+    "check": "node scripts/verify.mjs",
+    "verify": "node scripts/verify.mjs",
     "deploy": "npm run build:web && wrangler deploy --config wrangler.jsonc",
     "test:members": "node --test scripts/members.test.mjs",
     "test:oauth": "node --test scripts/oauth.test.mjs",
