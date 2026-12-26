@@ -1,0 +1,98 @@
+{
+  "_managedBy": "repo-harness",
+  "schemaVersion": 2,
+  "note": "Declarative dependency layering, allowlist, and baseline ratchet rules. New violations fail CI.",
+  "stacks": {
+    "ts": {
+      "dir": ".",
+      "sourceRoots": [
+        "src"
+      ],
+      "layers": {
+        "shared": [],
+        "core": [
+          "shared"
+        ],
+        "domain": [
+          "shared",
+          "core"
+        ],
+        "features": [
+          "shared",
+          "core",
+          "domain"
+        ],
+        "app": [
+          "shared",
+          "core",
+          "domain",
+          "features"
+        ]
+      },
+      "allowlist": {},
+      "baseline": [],
+      "modules": [
+        {
+          "id": "ts",
+          "dir": ".",
+          "sourceRoots": [
+            "src"
+          ],
+          "layers": {
+            "shared": [],
+            "core": [
+              "shared"
+            ],
+            "domain": [
+              "shared",
+              "core"
+            ],
+            "features": [
+              "shared",
+              "core",
+              "domain"
+            ],
+            "app": [
+              "shared",
+              "core",
+              "domain",
+              "features"
+            ]
+          },
+          "allowlist": {},
+          "baseline": []
+        },
+        {
+          "id": "web",
+          "dir": "web",
+          "sourceRoots": [
+            "src"
+          ],
+          "layers": {
+            "shared": [],
+            "core": [
+              "shared"
+            ],
+            "domain": [
+              "shared",
+              "core"
+            ],
+            "features": [
+              "shared",
+              "core",
+              "domain"
+            ],
+            "app": [
+              "shared",
+              "core",
+              "domain",
+              "features"
+            ]
+          },
+          "allowlist": {},
+          "baseline": []
+        }
+      ]
+    }
+  }
+}
