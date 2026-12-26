@@ -6,12 +6,9 @@ export interface TimelineTick {
 }
 
 export interface TimelineEntry {
-  kind: 'bar' | 'milestone' | 'unscheduled';
+  kind: 'bar' | 'unscheduled';
   leftPct?: number;
   widthPct?: number;
-  dotPct?: number;
-  spanLeftPct?: number;
-  spanWidthPct?: number;
 }
 
 export interface DerivedTimeline {
@@ -194,15 +191,23 @@ function deriveDateTimeline(card: ActionCardData, now: Date): DerivedTimeline | 
     if (range.end > range.start) {
       const leftPct = toPct(range.start);
       const rightPct = toPct(range.end);
-      entries[item.id] = { kind: 'bar', leftPct, widthPct: Math.max(2.5, rightPct - leftPct) };
+      entries[item.id] = { kind: 'bar', leftPct, widthPct: Math.max(4, rightPct - leftPct) };
     } else {
-      const dotPct = toPct(range.end);
-      const entry: TimelineEntry = { kind: 'milestone', dotPct };
+      const duePct = toPct(range.end);
       if (todayPct !== null) {
-        entry.spanLeftPct = Math.min(todayPct, dotPct);
-        entry.spanWidthPct = Math.abs(dotPct - todayPct);
+        const minW = 6;
+        let leftPct = Math.min(todayPct, duePct);
+        let widthPct = Math.abs(duePct - todayPct);
+        if (widthPct < minW) {
+          leftPct = Math.max(0, Math.min(100 - minW, duePct - minW));
+          widthPct = minW;
+        }
+        entries[item.id] = { kind: 'bar', leftPct, widthPct };
+      } else {
+        const widthPct = 10;
+        const leftPct = Math.max(0, Math.min(100 - widthPct, duePct - widthPct));
+        entries[item.id] = { kind: 'bar', leftPct, widthPct };
       }
-      entries[item.id] = entry;
     }
   }
 

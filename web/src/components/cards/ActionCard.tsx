@@ -212,7 +212,7 @@ export function ActionCard({
               </div>
             </div>
 
-            <div className={`act-tracks${hoveredId ? ' has-hover' : ''}`}>
+            <div className="act-tracks" onPointerLeave={() => setHoveredId(null)}>
               {timeline.todayPct !== null && (
                 <div
                   className="act-today-hairline"
@@ -224,33 +224,18 @@ export function ActionCard({
                 const status = getStatus(item);
                 const entry = timeline.entries[item.id];
                 const linked = hoveredId === item.id || editingId === item.id;
-                const showActiveSpan = entry?.kind === 'milestone' && (status === 'in_progress' || status === 'blocked') && (entry.spanWidthPct ?? 0) > 1.2;
 
                 return (
                   <div
                     key={item.id}
                     className={`act-track-row${status === 'done' ? ' is-done' : ''}${linked ? ' is-linked' : ''}${canInteract ? ' is-clickable' : ''}`}
                     onPointerEnter={() => setHoveredId(item.id)}
-                    onPointerLeave={() => setHoveredId((prev) => (prev === item.id ? null : prev))}
                     onClick={canInteract ? (ev) => openItemPopover(item, triggerRefs.current[item.id] ?? ev.currentTarget) : undefined}
                   >
                     <span className="act-track-name" title={item.title}>{item.title}</span>
                     {entry?.kind === 'bar' ? (
                       <div className="act-track-lane">
                         <div className={`act-track-bar ${status}`} style={{ left: `${entry.leftPct}%`, width: `${entry.widthPct}%` }} />
-                      </div>
-                    ) : entry?.kind === 'milestone' ? (
-                      <div className="act-track-lane">
-                        {showActiveSpan && (
-                          <div
-                            className={`act-track-span ${status}`}
-                            style={{ left: `${entry.spanLeftPct}%`, width: `${entry.spanWidthPct}%` }}
-                          />
-                        )}
-                        <span
-                          className={`act-track-dot ${status}`}
-                          style={{ left: `${entry.dotPct}%` }}
-                        />
                       </div>
                     ) : (
                       <span className="act-unscheduled">未排期</span>
@@ -262,7 +247,7 @@ export function ActionCard({
           </div>
         )}
 
-        <div className="act-linear-list">
+        <div className="act-linear-list" onPointerLeave={() => setHoveredId(null)}>
           {!card.items.length ? (
             <div className="act-empty">暂无行动项</div>
           ) : card.items.map((item) => {
@@ -279,7 +264,6 @@ export function ActionCard({
                 id={item.id}
                 className={`act-row${status === 'done' ? ' is-done' : ''}${linked ? ' is-linked' : ''}`}
                 onPointerEnter={() => setHoveredId(item.id)}
-                onPointerLeave={() => setHoveredId((prev) => (prev === item.id ? null : prev))}
               >
                 <button
                   ref={(el) => { triggerRefs.current[item.id] = el; }}
