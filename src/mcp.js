@@ -7,9 +7,10 @@ import {
   agentContextListSchema, agentContextSaveSchema, agentContextDeleteSchema
 } from './schema.js';
 
+const empty = z.strictObject({});
 const tools = [
-  ['whoami', 'Current authenticated member. All actions automatically use this identity.', z.strictObject({}), 'whoami', true],
-  ['list_members', 'Workspace members. Use their IDs in recipientIds, ownerId and requiredApproverIds.', z.strictObject({}), 'listMembers', true],
+  ['whoami', 'Current authenticated member. All actions automatically use this identity.', empty, 'whoami', true],
+  ['list_members', 'Workspace members. Use their IDs in recipientIds, ownerId and requiredApproverIds.', empty, 'listMembers', true],
   ['list_boards', 'List accessible boards, optionally filtered by project.', listSchema, 'list', true],
   ['get_board', 'Read a published, historical or draft board with its collaboration projections and agent context index.', getSchema, 'get', true],
   ['save_draft', 'Create a draft board or replace or patch an existing draft using its expected draft version. Publishing a revision happens in the web UI.', saveDraftSchema, 'saveDraft'],
@@ -22,18 +23,13 @@ const tools = [
 ];
 
 export function createBoardMcp(service) {
-  function createServer() {
+  return createMcpHandler(() => {
     const server = new McpServer({ name: 'artifact-board', version: '0.2.0' });
     server.registerResource('catalog', 'artifact://catalog', {
-      title: 'Artifact Board Catalog', mimeType: 'application/json',
-      description: 'A2UI v1.0 Custom Catalog and Board document schema.'
+      title: 'Artifact Board Catalog', mimeType: 'application/json', description: 'A2UI v1.0 Custom Catalog and Board document schema.'
     }, async uri => ({ contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(supportedCatalog) }] }));
-
     for (const [name, description, schema, method, readOnly = false] of tools) {
-      server.registerTool(name, {
-        description, inputSchema: schema, annotations: { readOnlyHint: readOnly },
-        outputSchema: z.object({ result: z.unknown() })
-      }, async input => {
+      server.registerTool(name, { description, inputSchema: schema, annotations: { readOnlyHint: readOnly }, outputSchema: z.object({ result: z.unknown() }) }, async input => {
         try {
           const value = await service[method](parseInput(schema, input));
           return { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: { result: value } };
@@ -45,6 +41,5 @@ export function createBoardMcp(service) {
       });
     }
     return server;
-  }
-  return createMcpHandler(createServer, { route: '/mcp' });
+  }, { route: '/mcp' });
 }

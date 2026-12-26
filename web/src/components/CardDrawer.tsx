@@ -1,18 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { BoardAttachment, BoardCard, CommentItem, Receipt } from '../types/board';
-import {
-  ACCEPTED_ATTACHMENT_INPUT,
-  getCardTargetIds,
-  isImageAttachment,
-} from '../types/board';
+import { ACCEPTED_ATTACHMENT_INPUT, getCardTargetIds } from '../types/board';
 import { extractClipboardImages } from '../utils/clipboard';
-import {
-  formatActionStatus,
-  formatFileSize,
-  formatReceiptAction,
-  formatShortTime,
-} from '../utils/format';
-import { AuthImage } from './AuthImage';
+import { formatActionStatus, formatFileSize, formatReceiptAction, formatShortTime } from '../utils/format';
+import { AttachmentList } from './AuthImage';
 import type { LightboxImageItem } from './ImageLightbox';
 
 interface CardDrawerProps {
@@ -22,44 +13,24 @@ interface CardDrawerProps {
   attachments: BoardAttachment[];
   canInteract: boolean;
   onClose: () => void;
-  onAddComment: (
-    targetId: string,
-    body: string,
-    parentId?: string,
-    attachmentIds?: string[],
-  ) => Promise<void>;
+  onAddComment: (targetId: string, body: string, parentId?: string, attachmentIds?: string[]) => Promise<void>;
   onResolveComment: (commentId: string, status: 'resolved' | 'open') => Promise<void>;
   onUploadAttachment: (file: File, targetId: string) => Promise<BoardAttachment>;
   onPreviewImage: (item: LightboxImageItem) => void;
   onDownloadAttachment: (item: Pick<BoardAttachment, 'url' | 'filename'>) => void;
 }
 
-function buildTargetLabelMap(card: BoardCard): Record<string, string> {
-  const map: Record<string, string> = { [card.id]: card.title };
-  if (card.type === 'action') {
-    for (const item of card.items) map[item.id] = item.title;
-  } else if (card.type === 'agreement') {
-    for (const clause of card.clauses ?? []) map[clause.id] = clause.title;
-  } else if (card.type === 'deliverable') {
-    for (const art of card.artifacts ?? []) map[art.id] = art.name;
-  } else if (card.type === 'verification') {
-    for (const entry of card.entries) map[entry.id] = entry.subject;
-  }
-  return map;
+function buildTargetLabels(card: BoardCard): Record<string, string> {
+  const entries = card.type === 'action' ? card.items.map((x) => [x.id, x.title])
+    : card.type === 'agreement' ? (card.clauses ?? []).map((x) => [x.id, x.title])
+      : card.type === 'deliverable' ? (card.artifacts ?? []).map((x) => [x.id, x.name])
+        : card.entries.map((x) => [x.id, x.subject]);
+  return { [card.id]: card.title, ...Object.fromEntries(entries) };
 }
 
 export function CardDrawer({
-  card,
-  comments,
-  receipts,
-  attachments,
-  canInteract,
-  onClose,
-  onAddComment,
-  onResolveComment,
-  onUploadAttachment,
-  onPreviewImage,
-  onDownloadAttachment,
+  card, comments, receipts, attachments, canInteract, onClose,
+  onAddComment, onResolveComment, onUploadAttachment, onPreviewImage, onDownloadAttachment,
 }: CardDrawerProps) {
   const [tab, setTab] = useState<'comments' | 'receipts'>('comments');
   const [input, setInput] = useState('');
@@ -69,324 +40,136 @@ export function CardDrawer({
   const [submitting, setSubmitting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => {
-    setReplyTo(null);
-    setInput('');
-    setPendingAttachments([]);
-  }, [card?.id]);
+  useEffect(() => { setReplyTo(null); setInput(''); setPendingAttachments([]); }, [card?.id]);
 
-  const attachmentById = useMemo(() => {
-    const map = new Map<string, BoardAttachment>();
-    for (const att of attachments) {
-      map.set(att.id, att);
-    }
-    return map;
-  }, [attachments]);
-
+  const attById = useMemo(() => new Map(attachments.map((a) => [a.id, a])), [attachments]);
   const isOpen = Boolean(card);
   const targetIds = card ? new Set(getCardTargetIds(card)) : new Set<string>();
-  const labelMap = card ? buildTargetLabelMap(card) : {};
+  const labelMap = card ? buildTargetLabels(card) : {};
 
   const cardComments = card ? comments.filter((c) => targetIds.has(c.targetId)) : [];
   const rootComments = cardComments.filter((c) => !c.parentId);
   const repliesByParent = new Map<string, CommentItem[]>();
   for (const c of cardComments) {
-    if (c.parentId) {
-      const list = repliesByParent.get(c.parentId) ?? [];
-      list.push(c);
-      repliesByParent.set(c.parentId, list);
-    }
+    if (c.parentId) repliesByParent.set(c.parentId, [...(repliesByParent.get(c.parentId) ?? []), c]);
   }
-
-  const cardReceipts: Array<{ targetId: string; receipt: Receipt }> = [];
-  if (card) {
-    for (const tid of targetIds) {
-      for (const r of receipts[tid] ?? []) {
-        cardReceipts.push({ targetId: tid, receipt: r });
-      }
-    }
-    cardReceipts.sort((a, b) => b.receipt.createdAt.localeCompare(a.receipt.createdAt));
-  }
+  const cardReceipts = card
+    ? [...targetIds].flatMap((tid) => (receipts[tid] ?? []).map((receipt) => ({ targetId: tid, receipt })))
+        .sort((a, b) => b.receipt.createdAt.localeCompare(a.receipt.createdAt))
+    : [];
 
   async function uploadFiles(files: File[]) {
-    if (!card || !canInteract || files.length === 0 || uploading) return;
+    if (!card || !canInteract || !files.length || uploading) return;
     setUploading(true);
     try {
-      const targetId = replyTo ? replyTo.targetId : card.id;
-      const uploadedList: BoardAttachment[] = [];
-      for (const file of files) {
-        const uploaded = await onUploadAttachment(file, targetId);
-        uploadedList.push(uploaded);
-      }
-      if (uploadedList.length > 0) {
-        setPendingAttachments((prev) => {
-          const seen = new Set(prev.map((a) => a.id));
-          const merged = [...prev];
-          for (const item of uploadedList) {
-            if (!seen.has(item.id)) {
-              seen.add(item.id);
-              merged.push(item);
-            }
-          }
-          return merged;
-        });
-      }
-    } finally {
-      setUploading(false);
-    }
-  }
-
-  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(e.target.files ?? []);
-    e.target.value = '';
-    void uploadFiles(files);
-  }
-
-  function handlePaste(e: React.ClipboardEvent<HTMLInputElement>) {
-    const images = extractClipboardImages(e.clipboardData);
-    if (images.length === 0) return;
-    e.preventDefault();
-    void uploadFiles(images);
+      const targetId = replyTo?.targetId ?? card.id;
+      const uploaded: BoardAttachment[] = [];
+      for (const file of files) uploaded.push(await onUploadAttachment(file, targetId));
+      setPendingAttachments((prev) => {
+        const seen = new Set(prev.map((a) => a.id));
+        return [...prev, ...uploaded.filter((a) => !seen.has(a.id))];
+      });
+    } finally { setUploading(false); }
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!card || !canInteract || submitting || uploading) return;
     const trimmed = input.trim();
-    if (!trimmed && pendingAttachments.length === 0) return;
+    if (!trimmed && !pendingAttachments.length) return;
     setSubmitting(true);
     try {
-      const targetId = replyTo ? replyTo.targetId : card.id;
-      const attachmentIds =
-        pendingAttachments.length > 0 ? pendingAttachments.map((a) => a.id) : undefined;
-      const bodyText = trimmed || `上传了 ${pendingAttachments.length} 个附件`;
-      await onAddComment(targetId, bodyText, replyTo?.id, attachmentIds);
-      setInput('');
-      setReplyTo(null);
-      setPendingAttachments([]);
-    } finally {
-      setSubmitting(false);
-    }
+      const ids = pendingAttachments.length ? pendingAttachments.map((a) => a.id) : undefined;
+      await onAddComment(replyTo?.targetId ?? card.id, trimmed || `上传了 ${pendingAttachments.length} 个附件`, replyTo?.id, ids);
+      setInput(''); setReplyTo(null); setPendingAttachments([]);
+    } finally { setSubmitting(false); }
   }
 
-  function renderCommentAttachments(ids?: string[]) {
-    if (!ids || ids.length === 0) return null;
-    const items = ids
-      .map((id) => attachmentById.get(id))
-      .filter((att): att is BoardAttachment => Boolean(att));
-    if (items.length === 0) return null;
-
-    return (
-      <div className="drawer-att-list">
-        {items.map((att) =>
-          isImageAttachment(att) ? (
-            <div key={att.id} className="drawer-att-image">
-              <button
-                type="button"
-                className="att-thumb-btn"
-                aria-label={`预览截图 ${att.filename}`}
-                onClick={() =>
-                  onPreviewImage({
-                    url: att.url,
-                    filename: att.filename,
-                    sizeBytes: att.sizeBytes,
-                  })
-                }
-              >
-                <AuthImage
-                  src={att.url}
-                  alt={att.filename}
-                  className="att-thumb-img drawer-thumb-img"
-                />
-              </button>
-              <div className="att-file-row">
-                <span className="att-file-name mono" title={att.filename}>
-                  {att.filename}
-                </span>
-                <span className="att-file-actions">
-                  <span className="att-file-size mono num">{formatFileSize(att.sizeBytes)}</span>
-                  <button
-                    type="button"
-                    className="drawer-action-btn"
-                    onClick={() => onDownloadAttachment(att)}
-                  >
-                    下载
-                  </button>
-                </span>
-              </div>
-            </div>
-          ) : (
-            <div key={att.id} className="att-file-row">
-              <span className="att-file-name mono" title={att.filename}>
-                {att.filename}
-              </span>
-              <span className="att-file-actions">
-                <span className="att-file-size mono num">{formatFileSize(att.sizeBytes)}</span>
-                <button
-                  type="button"
-                  className="drawer-action-btn"
-                  onClick={() => onDownloadAttachment(att)}
-                >
-                  下载
-                </button>
-              </span>
-            </div>
-          ),
-        )}
-      </div>
-    );
-  }
+  const resolveAttachments = (ids?: string[]) =>
+    (ids ?? []).map((id) => attById.get(id)).filter((a): a is BoardAttachment => Boolean(a));
 
   return (
     <>
       <div className={`drawer-backdrop${isOpen ? ' open' : ''}`} onClick={onClose} />
-      <aside
-        className={`comment-drawer${isOpen ? ' open' : ''}`}
-        aria-label="卡片批注与回执抽屉"
-        aria-hidden={!isOpen}
-      >
+      <aside className={`comment-drawer${isOpen ? ' open' : ''}`} aria-label="卡片批注与回执抽屉" aria-hidden={!isOpen}>
         <div className="drawer-head">
           <div className="drawer-head-info">
             <div className="drawer-title">{card?.title ?? ''}</div>
-            <div className="drawer-sub num">
-              {tab === 'comments' ? `${cardComments.length} 条批注` : `${cardReceipts.length} 条回执`}
-            </div>
+            <div className="drawer-sub num">{tab === 'comments' ? `${cardComments.length} 条批注` : `${cardReceipts.length} 条回执`}</div>
           </div>
-          <button
-            type="button"
-            className="drawer-close"
-            aria-label="关闭抽屉"
-            onClick={onClose}
-          >
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path
-                d="M4 4l8 8M12 4l-8 8"
-                stroke="currentColor"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-              />
-            </svg>
-          </button>
+          <button type="button" className="drawer-close" aria-label="关闭抽屉" onClick={onClose}>×</button>
         </div>
 
         <div className="drawer-tabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'comments'}
-            className={`drawer-tab num${tab === 'comments' ? ' active' : ''}`}
-            onClick={() => setTab('comments')}
-          >
-            批注 {cardComments.length}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'receipts'}
-            className={`drawer-tab num${tab === 'receipts' ? ' active' : ''}`}
-            onClick={() => setTab('receipts')}
-          >
-            回执 {cardReceipts.length}
-          </button>
+          {([['comments', '批注', cardComments.length], ['receipts', '回执', cardReceipts.length]] as const).map(([key, label, count]) => (
+            <button key={key} type="button" role="tab" aria-selected={tab === key}
+              className={`drawer-tab num${tab === key ? ' active' : ''}`} onClick={() => setTab(key)}>
+              {label} {count}
+            </button>
+          ))}
         </div>
 
         <div className="drawer-list">
           {tab === 'comments' ? (
-            rootComments.length === 0 ? (
-              <div className="drawer-empty">当前卡片暂无批注。</div>
-            ) : (
-              rootComments.map((root) => {
-                const replies = repliesByParent.get(root.id) ?? [];
-                const isResolved = root.status === 'resolved';
-                return (
-                  <div key={root.id} className={`drawer-msg${isResolved ? ' resolved' : ''}`}>
-                    {card && root.targetId !== card.id && (
-                      <div className="drawer-target-tag">
-                        锚点：{labelMap[root.targetId] ?? root.targetId}
-                      </div>
-                    )}
-                    <div className="drawer-msg-head">
-                      <span className="drawer-author-group">
-                        <span className="drawer-author">{root.actorLabel}</span>
-                        <span className="drawer-time num">{formatShortTime(root.createdAt)}</span>
-                      </span>
-                      <span className="drawer-time num">
-                        {isResolved ? '已解决' : `v${root.revision}`}
-                      </span>
-                    </div>
-                    <p className="drawer-body">{root.body}</p>
-                    {renderCommentAttachments(root.attachmentIds)}
-
-                    {canInteract && (
-                      <div className="drawer-actions">
-                        <button
-                          type="button"
-                          className="drawer-action-btn"
-                          onClick={() => setReplyTo(root)}
-                        >
-                          回复
-                        </button>
-                        <button
-                          type="button"
-                          className="drawer-action-btn"
-                          onClick={() =>
-                            void onResolveComment(root.id, isResolved ? 'open' : 'resolved')
-                          }
-                        >
-                          {isResolved ? '重新打开' : '标记已解决'}
-                        </button>
-                      </div>
-                    )}
-
-                    {replies.length > 0 && (
-                      <div className="drawer-replies">
-                        {replies.map((rep) => (
-                          <div key={rep.id}>
-                            <div className="drawer-msg-head">
-                              <span className="drawer-author-group">
-                                <span className="drawer-author">{rep.actorLabel}</span>
-                                <span className="drawer-time num">
-                                  {formatShortTime(rep.createdAt)}
-                                </span>
-                              </span>
-                            </div>
-                            <p className="drawer-body">{rep.body}</p>
-                            {renderCommentAttachments(rep.attachmentIds)}
-                          </div>
-                        ))}
-                      </div>
-                    )}
+            !rootComments.length ? <div className="drawer-empty">当前卡片暂无批注。</div> : rootComments.map((root) => {
+              const replies = repliesByParent.get(root.id) ?? [];
+              const resolved = root.status === 'resolved';
+              return (
+                <div key={root.id} className={`drawer-msg${resolved ? ' resolved' : ''}`}>
+                  {card && root.targetId !== card.id && <div className="drawer-target-tag">锚点：{labelMap[root.targetId] ?? root.targetId}</div>}
+                  <div className="drawer-msg-head">
+                    <span className="drawer-author-group">
+                      <span className="drawer-author">{root.actorLabel}</span>
+                      <span className="drawer-time num">{formatShortTime(root.createdAt)}</span>
+                    </span>
+                    <span className="drawer-time num">{resolved ? '已解决' : `v${root.revision}`}</span>
                   </div>
-                );
-              })
-            )
-          ) : cardReceipts.length === 0 ? (
+                  <p className="drawer-body">{root.body}</p>
+                  <AttachmentList variant="drawer" items={resolveAttachments(root.attachmentIds)} onPreview={onPreviewImage} onDownload={onDownloadAttachment} />
+                  {canInteract && (
+                    <div className="drawer-actions">
+                      <button type="button" className="drawer-action-btn" onClick={() => setReplyTo(root)}>回复</button>
+                      <button type="button" className="drawer-action-btn" onClick={() => void onResolveComment(root.id, resolved ? 'open' : 'resolved')}>
+                        {resolved ? '重新打开' : '标记已解决'}
+                      </button>
+                    </div>
+                  )}
+                  {replies.length > 0 && (
+                    <div className="drawer-replies">
+                      {replies.map((rep) => (
+                        <div key={rep.id}>
+                          <div className="drawer-msg-head">
+                            <span className="drawer-author-group">
+                              <span className="drawer-author">{rep.actorLabel}</span>
+                              <span className="drawer-time num">{formatShortTime(rep.createdAt)}</span>
+                            </span>
+                          </div>
+                          <p className="drawer-body">{rep.body}</p>
+                          <AttachmentList variant="drawer" items={resolveAttachments(rep.attachmentIds)} onPreview={onPreviewImage} onDownload={onDownloadAttachment} />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          ) : !cardReceipts.length ? (
             <div className="drawer-empty">当前卡片暂无具名回执记录。</div>
           ) : (
             cardReceipts.map(({ targetId, receipt }) => (
               <div key={receipt.id} className="drawer-msg">
-                {card && targetId !== card.id && (
-                  <div className="drawer-target-tag">
-                    目标：{labelMap[targetId] ?? targetId}
-                  </div>
-                )}
+                {card && targetId !== card.id && <div className="drawer-target-tag">目标：{labelMap[targetId] ?? targetId}</div>}
                 <div className="drawer-msg-head">
                   <span className="drawer-author-group">
                     <span className="drawer-author">{receipt.actorLabel}</span>
                     <span className="drawer-time num">
-                      {formatReceiptAction(receipt.action)}
-                      {receipt.actionStatus ? ` · ${formatActionStatus(receipt.actionStatus)}` : ''}
+                      {formatReceiptAction(receipt.action)}{receipt.actionStatus ? ` · ${formatActionStatus(receipt.actionStatus)}` : ''}
                     </span>
                   </span>
-                  <span className="drawer-time num">
-                    v{receipt.revision}
-                    {receipt.stale ? ' · Stale' : ''}
-                  </span>
+                  <span className="drawer-time num">v{receipt.revision}{receipt.stale ? ' · Stale' : ''}</span>
                 </div>
                 {receipt.note && <p className="drawer-body">{receipt.note}</p>}
-                <div className="drawer-time num" style={{ marginTop: 4 }}>
-                  {formatShortTime(receipt.createdAt)}
-                </div>
+                <div className="drawer-time num" style={{ marginTop: 4 }}>{formatShortTime(receipt.createdAt)}</div>
               </div>
             ))
           )}
@@ -394,81 +177,36 @@ export function CardDrawer({
 
         {tab === 'comments' && canInteract && (
           <div className="drawer-foot">
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              accept={ACCEPTED_ATTACHMENT_INPUT}
-              style={{ display: 'none' }}
-              onChange={handleFileChange}
-            />
-
+            <input ref={fileInputRef} type="file" multiple accept={ACCEPTED_ATTACHMENT_INPUT} style={{ display: 'none' }}
+              onChange={(e) => { const f = Array.from(e.target.files ?? []); e.target.value = ''; void uploadFiles(f); }} />
             {replyTo && (
               <div className="drawer-replying">
                 <span>回复 {replyTo.actorLabel}</span>
-                <button
-                  type="button"
-                  className="drawer-action-btn"
-                  onClick={() => setReplyTo(null)}
-                >
-                  取消
-                </button>
+                <button type="button" className="drawer-action-btn" onClick={() => setReplyTo(null)}>取消</button>
               </div>
             )}
-
             {pendingAttachments.length > 0 && (
               <div className="att-pending-list" aria-label="待发送附件">
                 {pendingAttachments.map((att) => (
                   <div key={att.id} className="att-pending-item">
-                    <span className="att-file-name mono" title={att.filename}>
-                      {att.filename}
-                    </span>
+                    <span className="att-file-name mono" title={att.filename}>{att.filename}</span>
                     <span className="att-file-actions">
-                      <span className="att-file-size mono num">
-                        {formatFileSize(att.sizeBytes)}
-                      </span>
-                      <button
-                        type="button"
-                        className="att-remove-btn"
-                        aria-label={`移除附件 ${att.filename}`}
-                        onClick={() =>
-                          setPendingAttachments((prev) => prev.filter((item) => item.id !== att.id))
-                        }
-                      >
-                        ×
-                      </button>
+                      <span className="att-file-size mono num">{formatFileSize(att.sizeBytes)}</span>
+                      <button type="button" className="att-remove-btn" aria-label={`移除附件 ${att.filename}`}
+                        onClick={() => setPendingAttachments((p) => p.filter((x) => x.id !== att.id))}>×</button>
                     </span>
                   </div>
                 ))}
               </div>
             )}
-
             <form className="drawer-form" onSubmit={(e) => void handleSubmit(e)}>
-              <input
-                type="text"
-                className="drawer-input"
+              <input type="text" className="drawer-input" aria-label="输入批注内容" value={input} disabled={submitting}
                 placeholder={replyTo ? `回复 ${replyTo.actorLabel}（可粘贴截图）…` : '添加批注或粘贴截图…'}
-                aria-label="输入批注内容"
-                value={input}
                 onChange={(e) => setInput(e.target.value)}
-                onPaste={handlePaste}
-                disabled={submitting}
-              />
-              <button
-                type="button"
-                className="btn-ghost drawer-attach-btn"
-                disabled={uploading || submitting}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                {uploading ? '上传中' : '附件'}
-              </button>
-              <button
-                type="submit"
-                className="btn-ghost"
-                disabled={submitting || uploading || (!input.trim() && pendingAttachments.length === 0)}
-              >
-                发送
-              </button>
+                onPaste={(e) => { const imgs = extractClipboardImages(e.clipboardData); if (imgs.length) { e.preventDefault(); void uploadFiles(imgs); } }} />
+              <button type="button" className="btn-ghost drawer-attach-btn" disabled={uploading || submitting}
+                onClick={() => fileInputRef.current?.click()}>{uploading ? '上传中' : '附件'}</button>
+              <button type="submit" className="btn-ghost" disabled={submitting || uploading || (!input.trim() && !pendingAttachments.length)}>发送</button>
             </form>
           </div>
         )}

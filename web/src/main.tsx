@@ -5,9 +5,4 @@ import './styles/index.css';
 import { App } from './App';
 
 initTheme();
-
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);
