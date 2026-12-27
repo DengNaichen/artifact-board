@@ -5,6 +5,7 @@ import tailwindcss from '@tailwindcss/vite';
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
+    fs: { allow: ['.', '../src/shared'] },
     host: '127.0.0.1',
     port: 19510,
     proxy: {

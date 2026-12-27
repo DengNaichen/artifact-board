@@ -1,10 +1,12 @@
+import { createBoardService } from '../src/board-service.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import { actorFromSessionCookie, handleGoogleStart, handleGoogleCallback } from '../src/oauth.js';
 import { allowed, fromToken, listMembers, setToken } from '../src/members.js';
-import { BoardService } from '../src/domain.js';
+import { bindMembers } from '../src/domain/documents.js';
+import { collaboration } from '../src/domain/collaboration.js';
 
 function environment() {
   const db = new DatabaseSync(':memory:');
@@ -62,14 +64,13 @@ test('Google sign-in, member identity, name collisions, personal tokens and allo
   const member = await actorFromSessionCookie(request, env);
   assert.equal(member.id, 'google:123');
   await login({ ...profile, sub: '456', email: 'other@example.org' });
-  const service = new BoardService(env.DB, member, () => listMembers(env, false));
   const board = { title: 'Test', summary: '', cards: [{ type: 'agreement', id: 'terms', title: 'Terms', markdown: '', clauses: [
     { id: 'condition', title: 'Condition', condition: 'Done', requiredApprovers: ['Sam'] }
   ] }] };
-  await assert.rejects(service.bindMembers(board), /ambiguous/);
+  await assert.rejects(bindMembers(board, () => listMembers(env, false)), /ambiguous/);
   const clause = board.cards[0].clauses[0];
   clause.requiredApproverIds = [member.id, 'google:456'];
-  await service.bindMembers(board);
+  await bindMembers(board, () => listMembers(env, false));
   assert.deepEqual(clause.requiredApprovers, ['Sam (sam@example.org)', 'Sam (other@example.org)']);
   const first = await setToken(env.DB, member.id, true);
   assert.deepEqual(await fromToken(env, first.token, false), member);
@@ -87,8 +88,7 @@ test('Google sign-in, member identity, name collisions, personal tokens and allo
   assert.equal(identified.profileName, 'New Google Name');
   assert.deepEqual(await fromToken(env, second.token, false), identified);
   const legacy = { id: 'legacy', requiredApprovers: ['Daniel'] };
-  const signer = new BoardService(null, identified, async () => [identified]);
-  signer.current = async () => ({ cards: [{ type: 'agreement', id: 'terms', clauses: [legacy] }] });
+  const signer = collaboration({ actor: identified, current: async () => ({ cards: [{ type: 'agreement', id: 'terms', clauses: [legacy] }] }) });
   legacy.requiredApproverIds = ['google:456'];
   await assert.rejects(signer.recordReceipt({ targetId: 'legacy', action: 'approved' }), { status: 403 });
   env.ALLOWED_EMAILS = 'other@example.org';
@@ -102,12 +102,19 @@ test('Google sign-in, member identity, name collisions, personal tokens and allo
 
 test('a matching display name cannot authorize a receipt on an unbound legacy clause', async () => {
   const actor = { id: 'google:123', label: 'Sam' };
-  const service = new BoardService(null, actor, async () => [actor]);
-  service.current = async () => ({ cards: [{
+  const service = collaboration({ actor, current: async () => ({ cards: [{
     type: 'agreement', id: 'agreement', clauses: [{ id: 'legacy', requiredApprovers: ['Sam'] }]
-  }] });
+  }] }) });
   await assert.rejects(
     service.recordReceipt({ boardId: 'board', revision: 1, targetId: 'legacy', action: 'approved' }),
     { status: 403 }
   );
+});
+
+test('MCP service exposes draft writes without publishing or browser-only actions', () => {
+  const service = createBoardService({ member: { id: 'member' }, listMembers: async () => [], viaMcp: true });
+  assert.equal(typeof service.saveDraft, 'function');
+  for (const name of ['create', 'updateDraft', 'publish', 'rollback', 'markUnderstanding', 'uploadAttachment']) {
+    assert.equal(name in service, false, name);
+  }
 });

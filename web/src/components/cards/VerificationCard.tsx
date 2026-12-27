@@ -1,6 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { BoardAttachment, VerificationCardData, VerificationEntry, VerificationState, VerificationStatus } from '../../types/board';
-import { ACCEPTED_ATTACHMENT_INPUT, isImageAttachment, matchBoardAttachment, resolveCardSpan } from '../../types/board';
+import { verificationOf } from '../../../../src/shared/cards.ts';
+import { CardPopover } from './CardPopover';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCardPopover } from './useCardPopover';
+import type { BoardAttachment } from '../../types/board.ts';
+import type { VerificationCardData, VerificationEntry, VerificationState, VerificationStatus } from '../../../../src/shared/board.ts';
+import { ACCEPTED_ATTACHMENT_INPUT, isImageAttachment, matchBoardAttachment } from '../../domain/attachments.ts';
+import { resolveCardSpan, VERIFY_OPTIONS } from '../../domain/cards.ts';
 import { extractClipboardImages } from '../../utils/clipboard';
 import { formatVerificationStatus } from '../../utils/format';
 import type { LightboxImageItem } from '../ImageLightbox';
@@ -20,13 +25,6 @@ interface VerificationCardProps {
   onPreviewImage: (item: LightboxImageItem) => void;
   onDownloadAttachment: (item: Pick<BoardAttachment, 'url' | 'filename'>) => void;
 }
-
-const VERIFY_OPTIONS: Array<{ value: VerificationStatus; label: string }> = [
-  { value: 'passed', label: '已通过' },
-  { value: 'failed', label: '未通过' },
-  { value: 'blocked', label: '阻塞' },
-  { value: 'untested', label: '未测' },
-];
 
 function VerifyStatusGlyph({ status, size = 16 }: { status: VerificationStatus; size?: number }) {
   if (status === 'passed') {
@@ -72,19 +70,11 @@ export function VerificationCard({
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [popPos, setPopPos] = useState<{ left: number; top: number } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const popoverRef = useRef<HTMLDivElement | null>(null);
-  const triggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const resolveEntry = useCallback((entry: VerificationEntry) => {
-    const live = verifications[entry.id];
-    return {
-      status: live?.status ?? entry.status ?? 'untested',
-      observed: live?.observed ?? entry.observed ?? '',
-      evidenceRef: live?.evidenceRef ?? entry.evidenceRef ?? '',
-    };
+    return verificationOf(entry,verifications);
   }, [verifications]);
 
   const passedCount = useMemo(
@@ -95,8 +85,11 @@ export function VerificationCard({
   const closePopover = useCallback(() => {
     setEditingId(null);
     setSubmitError(null);
-    setPopPos(null);
   }, []);
+
+  const { triggerRefs, popoverRef, popoverStyle } = useCardPopover({
+    editingId, closePopover, submitError, evidenceRef: draft.evidenceRef,
+  });
 
   const openPopover = useCallback((entry: VerificationEntry) => {
     if (!canInteract) return;
@@ -108,52 +101,6 @@ export function VerificationCard({
     setDraft(resolveEntry(entry));
     setSubmitError(null);
   }, [canInteract, closePopover, editingId, resolveEntry]);
-
-  const positionPopover = useCallback(() => {
-    if (!editingId) return;
-    const anchor = triggerRefs.current[editingId];
-    const pop = popoverRef.current;
-    if (!anchor || !pop) return;
-    const rect = anchor.getBoundingClientRect();
-    const popRect = pop.getBoundingClientRect();
-    let left = rect.left;
-    if (left + popRect.width > window.innerWidth - 16) left = window.innerWidth - popRect.width - 16;
-    if (left < 16) left = 16;
-    let top = rect.bottom + 8;
-    if (top + popRect.height > window.innerHeight - 16) top = rect.top - popRect.height - 8;
-    if (top < 16) top = 16;
-    setPopPos({ left, top });
-  }, [editingId]);
-
-  useLayoutEffect(() => {
-    if (!editingId) return;
-    positionPopover();
-    window.addEventListener('resize', positionPopover);
-    window.addEventListener('scroll', positionPopover, true);
-    return () => {
-      window.removeEventListener('resize', positionPopover);
-      window.removeEventListener('scroll', positionPopover, true);
-    };
-  }, [editingId, positionPopover, submitError, draft.evidenceRef]);
-
-  useEffect(() => {
-    if (!editingId) return;
-    const onPointerDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (popoverRef.current?.contains(target)) return;
-      if (triggerRefs.current[editingId]?.contains(target)) return;
-      closePopover();
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closePopover();
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [editingId, closePopover]);
 
   useEffect(() => { closePopover(); }, [revision, card.id, closePopover]);
 
@@ -278,17 +225,15 @@ export function VerificationCard({
       </div>
 
       {editingEntry && canInteract && (
-        <div
+        <CardPopover
           ref={popoverRef}
           className="ver-popover"
-          role="dialog"
-          aria-label="录入核验结果"
-          style={popPos ? { left: `${popPos.left}px`, top: `${popPos.top}px` } : { visibility: 'hidden', left: 0, top: 0 }}
+          label="录入核验结果"
+          style={popoverStyle}
+          onClose={closePopover}
+          error={submitError}
+          heading={<span className="card-pop-title" title={editingEntry.subject}>{editingEntry.subject}</span>}
         >
-          <div className="ver-pop-head">
-            <span className="ver-pop-title" title={editingEntry.subject}>{editingEntry.subject}</span>
-            <button type="button" className="ver-pop-close" onClick={closePopover}>关闭</button>
-          </div>
 
           {editingEntry.expected && (
             <div className="ver-pop-expected">预期 · {editingEntry.expected}</div>
@@ -377,9 +322,7 @@ export function VerificationCard({
               {saving ? '…' : '保存'}
             </button>
           </div>
-
-          {submitError && <div className="ver-pop-error" role="alert">{submitError}</div>}
-        </div>
+        </CardPopover>
       )}
     </section>
   );

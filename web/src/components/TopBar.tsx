@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { BoardCard, BoardDetail, BoardRef, BoardSummary } from '../types/board';
+import type { BoardCard } from '../../../src/shared/board.ts';
+import type { BoardDetail, BoardRef, BoardSummary } from '../types/board.ts';
 import { formatShortTime } from '../utils/format';
 import { useTheme } from '../utils/theme';
 

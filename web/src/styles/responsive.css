@@ -1,0 +1,36 @@
+/* Responsive */
+@media (max-width: 900px) {
+  :root, :root[data-theme="light"], :root[data-theme="dark"] {
+    --act-track-label-w: 124px;
+    --act-track-gap: 10px;
+  }
+  .span-half, .span-wide, .span-narrow { grid-column: span 12; }
+  .topbar-pill .hide-sm { display: none; }
+  .pill-board-btn { max-width: 180px; }
+  .agree-widget-grid, .md-prose > div > ol { grid-template-columns: 1fr; }
+}
+@media (max-width: 700px) {
+  :root, :root[data-theme="light"], :root[data-theme="dark"] { --page-px: 12px; }
+  .topbar-float { top: 10px; padding: 0 10px; }
+  .topbar-pill { padding: 4px; gap: 2px; }
+  .pill-item { height: 30px; padding: 0 9px; font-size: 12.5px; }
+  .pill-board-btn { max-width: 128px; }
+  .pill-sep { margin: 0 2px; }
+  .pill-publish { height: 30px; padding: 0 11px; font-size: 12px; }
+  .pill-popover { width: min(300px, calc(100vw - 24px)); }
+  .hero-title { font-size: 23px; }
+  .card-title { font-size: 18px; }
+  .personal-heading { padding: 14px 16px; }
+  .progress-metrics { gap: 4px 12px; }
+  .personal-list { margin-inline: 16px; }
+  .personal-row { gap: 8px; grid-template-columns: 46px minmax(0, 1fr) auto; }
+  .work-kind { font-size: 11.5px; }
+  .work-title small { display: block; margin: 2px 0 0; }
+  .act-main-card, .ver-main-card { padding: 18px 18px 14px; border-radius: 24px; }
+  .deliv-paper { padding: 20px 18px 18px; border-radius: 24px; }
+  .deliv-material-row { flex-direction: column; align-items: flex-start; gap: 4px; }
+  .act-row { grid-template-columns: 24px minmax(0, 1fr); gap: 4px 10px; }
+  .act-row-meta { grid-column: 2; justify-content: flex-start; gap: 12px; }
+  .act-due { text-align: left; }
+  .agree-pop-input, .act-pop-input, .ver-pop-input, .status-select, .field-input, .field-select, .drawer-input { font-size: 16px; }
+}

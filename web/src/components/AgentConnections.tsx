@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { apiClient, type AgentConnection } from '../api/client';
+import type { AgentConnection, accountClient } from '../api/httpClient';
 
-export function AgentConnections() {
+export function AgentConnections({ account }: { account: typeof accountClient }) {
   const [connections, setConnections] = useState<AgentConnection[] | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
@@ -10,20 +10,20 @@ export function AgentConnections() {
   useEffect(() => {
     let active = true;
     const refresh = () => {
-      apiClient.connections()
+      account.connections()
         .then((data) => { if (active) setConnections(data); })
         .catch(() => { if (active) setError('连接列表加载失败，请重新打开。'); });
     };
     refresh();
     window.addEventListener('focus', refresh);
     return () => { active = false; window.removeEventListener('focus', refresh); };
-  }, []);
+  }, [account]);
 
   async function disconnect(app: AgentConnection) {
     if (!window.confirm(`断开与 ${app.name}（${app.host}）的连接？其他连接不受影响。`)) return;
     setBusy(app.id); setError('');
     try {
-      await apiClient.disconnect(app.id);
+      await account.disconnect(app.id);
       setConnections((list) => list?.filter((item) => item.id !== app.id) ?? []);
     } catch { setError('断开连接失败，请刷新后重试。'); } finally { setBusy(''); }
   }

@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
-import { apiClient, isDemoMode } from '../api/client';
-import type { Member } from '../types/board';
+import { apiClient, account } from '../api/client';
+import type { Member } from '../types/board.ts';
 import { AgentConnections } from './AgentConnections';
 
 function Avatar({ member }: { member: Member }) {
@@ -24,10 +24,10 @@ export function Members({ me, onLogout }: { me: Member; onLogout: () => Promise<
   }
 
   async function changeToken(create: boolean) {
-    if (!window.confirm(create ? '生成新凭证后，原凭证会立即失效。继续吗？' : '撤销后，使用此凭证的 Agent 将断开连接。继续吗？')) return;
+    if (!account || !window.confirm(create ? '生成新凭证后，原凭证会立即失效。继续吗？' : '撤销后，使用此凭证的 Agent 将断开连接。继续吗？')) return;
     setBusy(true); setMessage('');
     try {
-      const result = await apiClient.changeToken(create);
+      const result = await account.changeToken(create);
       if (dialog.current?.open) {
         setToken(result.token);
         setMessage(create ? '凭证只显示一次，请复制保存到 ARTIFACT_BOARD_TOKEN。' : '个人凭证已撤销。');
@@ -51,8 +51,8 @@ export function Members({ me, onLogout }: { me: Member; onLogout: () => Promise<
             <div>{person.label}{person.id === me.id && '（我）'}<small>{person.alias && person.profileName !== person.alias && `${person.profileName} · `}{person.email}</small></div>
           </div>
         ))}
-        {visible && !isDemoMode() && <AgentConnections />}
-        {!isDemoMode() && (
+        {visible && account && <AgentConnections account={account} />}
+        {account && (
           <details className="member-access">
             <summary>个人 MCP 凭证（兼容旧客户端）</summary>
             <p className="modal-desc">Agent 将以你的身份操作所有看板。请勿与他人共享凭证。</p>

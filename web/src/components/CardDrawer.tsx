@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { BoardAttachment, BoardCard, CommentItem, Receipt } from '../types/board';
-import { ACCEPTED_ATTACHMENT_INPUT, getCardTargetIds } from '../types/board';
+import type { BoardAttachment, CommentItem } from '../types/board.ts';
+import type { BoardCard, Receipt } from '../../../src/shared/board.ts';
+import { ACCEPTED_ATTACHMENT_INPUT } from '../domain/attachments.ts';
+import { getCardTargetIds } from '../../../src/shared/cards.ts';
 import { extractClipboardImages } from '../utils/clipboard';
 import { formatActionStatus, formatFileSize, formatReceiptAction, formatShortTime } from '../utils/format';
 import { AttachmentList } from './AuthImage';

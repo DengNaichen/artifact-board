@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { apiClient } from '../api/client';
-import type { BoardAttachment } from '../types/board';
-import { isImageAttachment } from '../types/board';
+import type { BoardAttachment } from '../types/board.ts';
+import { isImageAttachment } from '../domain/attachments.ts';
 import { formatFileSize } from '../utils/format';
 import type { LightboxImageItem } from './ImageLightbox';
 
