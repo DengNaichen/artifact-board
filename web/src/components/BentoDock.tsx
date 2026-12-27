@@ -1,6 +1,9 @@
+import { actionStatusOf } from '../../../src/shared/cards.ts';
 import { useState } from 'react';
-import type { ActionItem, ActionStatus, BoardDetail, Member } from '../types/board';
-import { ACTION_STATUS_OPTIONS, evaluateClauseStatus, signerId } from '../types/board';
+import type { ActionItem, ActionStatus } from '../../../src/shared/board.ts';
+import type { BoardDetail, Member } from '../types/board.ts';
+import { ACTION_STATUS_OPTIONS } from '../domain/cards.ts';
+import { evaluateClauseStatus, signerId } from '../../../src/shared/agreements.ts';
 
 interface BentoDockProps {
   board: BoardDetail;
@@ -15,7 +18,7 @@ export function BentoDock({ board, actor, canInteract, onJumpTo, onToggleActionS
   const actorId = actor?.id;
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
   const allActions = doc.cards.flatMap((c) => (c.type === 'action' ? c.items.map((item) => ({ item, cardId: c.id })) : []));
-  const getStatus = (item: ActionItem): ActionStatus => actionStates[item.id]?.status ?? item.defaultStatus ?? 'todo';
+  const getStatus = (item: ActionItem): ActionStatus => actionStatusOf(item,actionStates);
   const clauses = doc.cards.flatMap((c) => (c.type === 'agreement' ? (c.clauses ?? []) : []));
 
   const waiting = new Map<string, { name: string; targets: string[] }>();

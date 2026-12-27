@@ -118,6 +118,7 @@ async function main() {
     run('npm', ['--prefix', 'web', 'ci']);
   }
   run('npm', ['run', 'build']);
+  run('npm', ['--prefix', 'web', 'test']);
   run('npm', ['run', 'test:members']);
 
   const persistDir = mkdtempSync(join(tmpdir(), 'artifact-board-verify-'));

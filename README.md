@@ -51,11 +51,23 @@ npm run dev -- --port 19486 --ip 127.0.0.1
 
 在第二个终端运行 `npm run seed:local`，然后打开 [本地看板](http://127.0.0.1:19486/)。每次执行都会创建两份带有批注、回执和实测记录的示例。
 
+- `npm run verify` 串联构建、前端测试、成员测试、本地 D1、OAuth、端到端和插件校验。
+- `npm --prefix web test` 在 Node.js 中验证协作规则、演示数据隔离和卡片交互。
 - `npm run test:members` 使用 Node.js 22.13+ 内置 SQLite 和模拟 Google 回调验证身份与白名单。
 - `npm run test:oauth` 对本地演示服务测试浏览器授权、令牌刷新和独立断开连接。
 - `npm run test:e2e` 通过真实 MCP 客户端和 HTTP 请求创建测试数据，检查成员身份、并发写入、发布、回滚和核验。
 - `npm run build` 执行前端类型检查、构建和 Wrangler 打包预演。
 - 运行测试或写入示例前，请核对 `ARTIFACT_URL` 和 `ARTIFACT_TOKEN`。默认值为本机地址和 `local-demo-token`。请勿指向生产环境。
+
+## 代码维护入口
+
+| 要修改的行为 | 入口 | 验证重点 |
+| --- | --- | --- |
+| HTTP 与 MCP 能执行哪些操作 | `src/board-service.js` 组装能力，`src/board-api.js` 和 `src/mcp.js` 处理各自的协议 | MCP 只能通过 `save_draft` 写入看板文档，不能发布或回滚 |
+| 草稿、发布、回执、批注和附件 | `src/domain/` 按业务拆分，`src/core/storage.js` 管理写入守卫与事件 | 保留 D1 批处理的语句顺序，后续语句依赖前一条的写入结果 |
+| 签署资格、回执有效期、理解标记和签收统计 | `src/shared/` 由 Worker、网页和演示数据共用 | 切换版本时重新判断回执，只统计未解决的根批注，Agent 上下文独立存取 |
+| 网页加载、轮询和操作 | `web/src/app/` 管理会话与操作，`web/src/api/client.ts` 选择真实或演示客户端 | 演示模式不提供账号管理能力，切换看板时丢弃过期请求 |
+| 卡片编辑器及样式 | `web/src/components/cards/CardPopover.tsx` 和 `useCardPopover.ts`，样式由 `web/src/styles/index.css` 按顺序引入 | 三种编辑器共用定位、关闭和错误展示，各自保留表单内容 |
 
 ## 让 Agent 准备交付
 

@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { AgreementCardData, AgreementClause, Receipt, ReceiptAction } from '../../types/board';
-import { canSignClause, evaluateClauseStatus, resolveCardSpan, signerId } from '../../types/board';
+import { CardPopover } from './CardPopover';
+import { useCallback, useEffect, useState } from 'react';
+import { useCardPopover } from './useCardPopover';
+import type { AgreementCardData, AgreementClause, Receipt, ReceiptAction } from '../../../../src/shared/board.ts';
+import { canSignClause, evaluateClauseStatus, signerId } from '../../../../src/shared/agreements.ts';
+import { resolveCardSpan } from '../../domain/cards.ts';
 import { avatarToneFor, CardUnderstanding } from '../CardUnderstanding';
 import { MarkdownContent } from '../MarkdownContent';
 
-export interface CrossRefLink { id: string; label: string }
+import type { CrossRefLink } from '../../domain/cardLinks';
 
 interface AgreementCardProps {
   card: AgreementCardData;
@@ -78,10 +81,7 @@ export function AgreementCard({
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [popPos, setPopPos] = useState<{ left: number; top: number } | null>(null);
 
-  const popoverRef = useRef<HTMLDivElement | null>(null);
-  const triggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const clauses = card.clauses ?? [];
 
   const closePopover = useCallback(() => {
@@ -89,8 +89,11 @@ export function AgreementCard({
     setSelectedAction(null);
     setNote('');
     setSubmitError(null);
-    setPopPos(null);
   }, []);
+
+  const { triggerRefs, popoverRef, popoverStyle } = useCardPopover({
+    editingId, closePopover, submitError,
+  });
 
   const openClausePopover = useCallback((clause: AgreementClause) => {
     if (editingId === clause.id) {
@@ -105,52 +108,6 @@ export function AgreementCard({
     setNote(mine?.note ?? '');
     setSubmitError(null);
   }, [actorId, closePopover, editingId, receipts]);
-
-  const positionPopover = useCallback(() => {
-    if (!editingId) return;
-    const trigger = triggerRefs.current[editingId];
-    const pop = popoverRef.current;
-    if (!trigger || !pop) return;
-    const rect = trigger.getBoundingClientRect();
-    const popRect = pop.getBoundingClientRect();
-    let left = rect.left;
-    if (left + popRect.width > window.innerWidth - 16) left = window.innerWidth - popRect.width - 16;
-    if (left < 16) left = 16;
-    let top = rect.bottom + 8;
-    if (top + popRect.height > window.innerHeight - 16) top = rect.top - popRect.height - 8;
-    if (top < 16) top = 16;
-    setPopPos({ left, top });
-  }, [editingId]);
-
-  useLayoutEffect(() => {
-    if (!editingId) return;
-    positionPopover();
-    window.addEventListener('resize', positionPopover);
-    window.addEventListener('scroll', positionPopover, true);
-    return () => {
-      window.removeEventListener('resize', positionPopover);
-      window.removeEventListener('scroll', positionPopover, true);
-    };
-  }, [editingId, positionPopover, submitError]);
-
-  useEffect(() => {
-    if (!editingId) return;
-    const onPointerDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (popoverRef.current?.contains(target)) return;
-      if (triggerRefs.current[editingId]?.contains(target)) return;
-      closePopover();
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closePopover();
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [editingId, closePopover]);
 
   useEffect(() => {
     if (!requestedClauseId || !canInteract) return;
@@ -296,20 +253,18 @@ export function AgreementCard({
         })}
       </div>
 
-      <CardUnderstanding cardId={card.id} variant="widget" />
+      <CardUnderstanding cardId={card.id} />
 
       {editingId && canInteract && (
-        <div
+        <CardPopover
           ref={popoverRef}
           className="agree-receipt-popover"
-          role="dialog"
-          aria-label="填写条款回执"
-          style={popPos ? { left: `${popPos.left}px`, top: `${popPos.top}px` } : { visibility: 'hidden', left: 0, top: 0 }}
+          label="填写条款回执"
+          style={popoverStyle}
+          onClose={closePopover}
+          error={submitError}
+          heading={<span>条款 {editingIdx >= 0 ? String(editingIdx + 1).padStart(2, '0') : ''} · {actorLabel || '我'}{revision > 0 ? `（v${revision}）` : ''}</span>}
         >
-          <div className="agree-pop-head">
-            <span>条款 {editingIdx >= 0 ? String(editingIdx + 1).padStart(2, '0') : ''} · {actorLabel || '我'}{revision > 0 ? `（v${revision}）` : ''}</span>
-            <button type="button" className="agree-pop-close" onClick={closePopover}>关闭</button>
-          </div>
           <div className="agree-pop-seg" role="radiogroup" aria-label="回执结论">
             {CHOICES.map((opt) => (
               <button
@@ -346,8 +301,7 @@ export function AgreementCard({
               {submitting ? '…' : '确认'}
             </button>
           </div>
-          {submitError && <div className="agree-pop-error" role="alert">{submitError}</div>}
-        </div>
+        </CardPopover>
       )}
     </section>
   );

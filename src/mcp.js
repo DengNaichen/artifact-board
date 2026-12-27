@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { createMcpHandler } from 'agents/mcp/server';
 import { z } from 'zod';
-import { parseInput } from './domain.js';
+import { parseInput, errorResponse } from './core/errors.js';
 import {
   supportedCatalog, listSchema, getSchema, saveDraftSchema, receiptSchema, verificationSchema, commentToolSchema,
   agentContextListSchema, agentContextSaveSchema, agentContextDeleteSchema
@@ -34,8 +34,7 @@ export function createBoardMcp(service) {
           const value = await service[method](parseInput(schema, input));
           return { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: { result: value } };
         } catch (error) {
-          if (!error.status) console.error(error);
-          const failure = { error: error.status ? error.message : 'Unable to complete the request.', status: error.status ?? 500, ...(error.details ? { details: error.details } : {}) };
+          const failure = errorResponse(error);
           return { isError: true, content: [{ type: 'text', text: JSON.stringify(failure) }] };
         }
       });

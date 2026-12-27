@@ -1,4 +1,4 @@
-import type { ActionCardData, ActionItem } from '../types/board';
+import type { ActionCardData, ActionItem } from '../../../src/shared/board.ts';
 
 export interface TimelineTick {
   label: string;

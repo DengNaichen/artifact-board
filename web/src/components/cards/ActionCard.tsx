@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { ActionCardData, ActionItem, ActionState, ActionStatus } from '../../types/board';
-import { ACTION_STATUS_OPTIONS, resolveCardSpan } from '../../types/board';
+import { actionStatusOf } from '../../../../src/shared/cards.ts';
+import { CardPopover } from './CardPopover';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCardPopover } from './useCardPopover';
+import type { ActionCardData, ActionItem, ActionState, ActionStatus } from '../../../../src/shared/board.ts';
+import { ACTION_STATUS_OPTIONS, resolveCardSpan } from '../../domain/cards.ts';
 import { deriveActionTimeline } from '../../utils/actionTimeline';
 import { formatActionStatus } from '../../utils/format';
 import { CardUnderstanding } from '../CardUnderstanding';
@@ -70,13 +73,8 @@ export function ActionCard({
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [popPos, setPopPos] = useState<{ left: number; top: number } | null>(null);
 
-  const popoverRef = useRef<HTMLDivElement | null>(null);
-  const anchorElRef = useRef<HTMLElement | null>(null);
-  const triggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-
-  const getStatus = useCallback((item: ActionItem): ActionStatus => actionStates[item.id]?.status ?? item.defaultStatus ?? 'todo', [actionStates]);
+  const getStatus = useCallback((item: ActionItem): ActionStatus => actionStatusOf(item,actionStates), [actionStates]);
   const getNote = useCallback((item: ActionItem): string => actionStates[item.id]?.note?.trim() ?? '', [actionStates]);
 
   const doneCount = useMemo(
@@ -88,9 +86,11 @@ export function ActionCard({
     setEditingId(null);
     setNote('');
     setSubmitError(null);
-    setPopPos(null);
-    anchorElRef.current = null;
   }, []);
+
+  const { triggerRefs, popoverRef, popoverStyle, anchorElRef } = useCardPopover({
+    editingId, closePopover, submitError,
+  });
 
   const openItemPopover = useCallback((item: ActionItem, anchor?: HTMLElement | null) => {
     if (!canInteract) return;
@@ -104,53 +104,6 @@ export function ActionCard({
     setNote(getNote(item));
     setSubmitError(null);
   }, [canInteract, closePopover, editingId, getNote, getStatus]);
-
-  const positionPopover = useCallback(() => {
-    if (!editingId) return;
-    const anchor = anchorElRef.current ?? triggerRefs.current[editingId];
-    const pop = popoverRef.current;
-    if (!anchor || !pop) return;
-    const rect = anchor.getBoundingClientRect();
-    const popRect = pop.getBoundingClientRect();
-    let left = rect.left;
-    if (left + popRect.width > window.innerWidth - 16) left = window.innerWidth - popRect.width - 16;
-    if (left < 16) left = 16;
-    let top = rect.bottom + 8;
-    if (top + popRect.height > window.innerHeight - 16) top = rect.top - popRect.height - 8;
-    if (top < 16) top = 16;
-    setPopPos({ left, top });
-  }, [editingId]);
-
-  useLayoutEffect(() => {
-    if (!editingId) return;
-    positionPopover();
-    window.addEventListener('resize', positionPopover);
-    window.addEventListener('scroll', positionPopover, true);
-    return () => {
-      window.removeEventListener('resize', positionPopover);
-      window.removeEventListener('scroll', positionPopover, true);
-    };
-  }, [editingId, positionPopover, submitError]);
-
-  useEffect(() => {
-    if (!editingId) return;
-    const onPointerDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (popoverRef.current?.contains(target)) return;
-      if (anchorElRef.current?.contains(target)) return;
-      if (triggerRefs.current[editingId]?.contains(target)) return;
-      closePopover();
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closePopover();
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [editingId, closePopover]);
 
   useEffect(() => { closePopover(); }, [revision, card.id, closePopover]);
 
@@ -305,20 +258,18 @@ export function ActionCard({
         </div>
       </div>
 
-      <CardUnderstanding cardId={card.id} variant="widget" />
+      <CardUnderstanding cardId={card.id} />
 
       {editingItem && canInteract && (
-        <div
+        <CardPopover
           ref={popoverRef}
           className="act-status-popover"
-          role="dialog"
-          aria-label="更新行动状态"
-          style={popPos ? { left: `${popPos.left}px`, top: `${popPos.top}px` } : { visibility: 'hidden', left: 0, top: 0 }}
+          label="更新行动状态"
+          style={popoverStyle}
+          onClose={closePopover}
+          error={submitError}
+          heading={<span className="card-pop-title" title={editingItem.title}>{editingItem.title}</span>}
         >
-          <div className="act-pop-head">
-            <span className="act-pop-title" title={editingItem.title}>{editingItem.title}</span>
-            <button type="button" className="act-pop-close" onClick={closePopover}>关闭</button>
-          </div>
 
           <div className="act-pop-grid" role="radiogroup" aria-label="选择行动状态">
             {ACTION_STATUS_OPTIONS.map((opt) => (
@@ -357,9 +308,7 @@ export function ActionCard({
               {submitting ? '…' : '确认'}
             </button>
           </div>
-
-          {submitError && <div className="act-pop-error" role="alert">{submitError}</div>}
-        </div>
+        </CardPopover>
       )}
     </section>
   );

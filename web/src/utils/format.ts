@@ -1,4 +1,4 @@
-import type { ActionStatus, ReceiptAction, VerificationStatus } from '../types/board';
+import type { ActionStatus, ReceiptAction, VerificationStatus } from '../../../src/shared/board.ts';
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 export function formatShortTime(iso?: string | null): string {

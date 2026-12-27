@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
-import type { BoardAttachment, DeliverableArtifact, DeliverableCardData } from '../../types/board';
-import { ACCEPTED_ATTACHMENT_INPUT, isImageAttachment, isSiteAttachmentUri } from '../../types/board';
+import type { BoardAttachment } from '../../types/board.ts';
+import type { DeliverableArtifact, DeliverableCardData } from '../../../../src/shared/board.ts';
+import { ACCEPTED_ATTACHMENT_INPUT, isImageAttachment, isSiteAttachmentUri } from '../../domain/attachments.ts';
 import { formatFileSize } from '../../utils/format';
 import { CardUnderstanding } from '../CardUnderstanding';
 import type { LightboxImageItem } from '../ImageLightbox';
@@ -225,7 +226,7 @@ export function DeliverableCard({
             {uploading ? '上传中…' : '+ 添加附件'}
           </button>
         ) : <span />}
-        <CardUnderstanding cardId={card.id} variant="widget" />
+        <CardUnderstanding cardId={card.id} />
       </div>
     </section>
   );
